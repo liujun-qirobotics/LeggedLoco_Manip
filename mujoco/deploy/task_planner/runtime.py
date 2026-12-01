@@ -154,7 +154,15 @@ class DeploymentSession:
         transition = (p.phase, p.step.name if p.step else "")
         if transition != self.last_transition:
             self.last_transition = transition
-            self.timeline.append(dict(time=round(float(self.data.time), 3), phase=p.phase, message=p.message))
+            self.timeline.append(
+                dict(
+                    time=round(float(self.data.time), 3),
+                    phase=p.phase,
+                    message=p.message,
+                    door_angle=state.door_angle,
+                    handle_angle=state.handle_angle,
+                )
+            )
             print(f"[{self.data.time:7.2f}s] {p.phase}: {p.message}")
         if self.step % 20 == 0:
             self.records.append(

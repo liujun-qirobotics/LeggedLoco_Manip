@@ -252,7 +252,7 @@ class TaskPlanner:
         if mode in ("door_pregrasp", "door_roll_pregrasp", "door_grasp"):
             tcp = state.handle_position.copy()
             if mode in ("door_pregrasp", "door_roll_pregrasp"):
-                tcp -= forward * 0.04
+                tcp -= forward * 0.05
             roll = -np.pi / 4 if mode in ("door_roll_pregrasp", "door_grasp") else 0.0
             q = quaternion(rotation(q) * Rotation.from_euler("x", roll))
         elif mode == "pregrasp":
@@ -560,7 +560,7 @@ class TaskPlanner:
                 # The base catches up while the EE reference stays inside trained position bounds.
                 mixed[:3] = np.clip(mixed[:3], limits[:, 0], limits[:, 1])
                 self.command[3:] = mixed
-                if state.door_angle <= -0.80 and state.base_position[0] > self.cfg["door"]["hinge"][0] + 0.20:
+                if state.door_angle <= -1.10 and state.base_position[0] > self.cfg["door"]["hinge"][0] + 0.20:
                     self.command[:3] = 0.0
                     self._finish()
             elif kind == "door_home":

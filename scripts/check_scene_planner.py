@@ -122,6 +122,18 @@ class ScenePlannerChecks(unittest.TestCase):
             mujoco.mj_step(model, data)
         self.assertLess(abs(data.qpos[pos]), 0.05)
 
+    def test_door_leaf_does_not_collide_with_its_own_hinge_jamb(self):
+        model, data = self.model, self.data
+        joint = model.joint("door_hinge").id
+        data.qpos[model.jnt_qposadr[joint]] = -1.1
+        data.eq_active[model.equality("door_latch").id] = 0
+        mujoco.mj_forward(model, data)
+        pair = {model.geom("door_panel").id, model.geom("door_frame_hinge").id}
+        self.assertFalse(any({int(c.geom1), int(c.geom2)} == pair for c in data.contact))
+        jamb = model.geom("door_frame_hinge").id
+        self.assertNotEqual(model.geom_contype[jamb], 0)
+        self.assertNotEqual(model.geom_conaffinity[jamb], 0)
+
     def test_handle_trajectory_rotates_position_and_orientation_around_measured_axis(self):
         state = self.controller.state()
         axis, pivot = state.handle_axis, state.handle_pivot
