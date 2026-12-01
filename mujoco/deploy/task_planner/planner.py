@@ -236,7 +236,14 @@ class TaskPlanner:
             self.step_timeout = max(
                 self.nav["waypoint_timeout_s"], 1.5 * distance / self.nav["minimum_expected_speed_m_s"] + 15.0
             )
-        self._event(self.step.name)
+        if (
+            self.step.route == "gravel"
+            and self.step.name == "gravel_entry"
+            and self.nav["speed_profiles"]["gravel"][2] < 0.45
+        ):
+            self._event(f"gravel_entry: yaw cap raised to {min(0.45, self.cfg['velocity_limits'][2]):.2f} rad/s")
+        else:
+            self._event(self.step.name)
 
     def _horizontal(self, state):
         return quaternion(Rotation.from_euler("z", yaw(state.base_quaternion)))
@@ -290,10 +297,16 @@ class TaskPlanner:
         limits = np.asarray(self.nav["speed_profiles"][profile])
         if self.carrying and terrain_route:
             limits = np.minimum(limits, self.nav["speed_profiles"]["carry"])
+        if self.step.route == "gravel" and point["name"] == "gravel_entry":
+            # This policy barely turns in place at 0.3 rad/s. Apply a minimum
+            # entry-alignment cap while still respecting the global policy limit.
+            limits = limits.copy()
+            limits[2] = min(max(limits[2], 0.45), self.cfg["velocity_limits"][2])
         error = np.array([point["x"], point["y"]]) - state.base_position[:2]
         distance = float(np.linalg.norm(error))
         heading = yaw(state.base_quaternion)
         tolerance = point.get("tolerance", self.nav["position_tolerance_m"])
+        yaw_tolerance = self.nav["yaw_tolerance_rad"]
         # Face long approaches; close to the point, honor the configured final heading.
         target_yaw = np.arctan2(error[1], error[0]) if distance > 0.8 else point["yaw"]
         ye = wrap(target_yaw - heading)
@@ -305,7 +318,7 @@ class TaskPlanner:
             # Preserve the current command while switching to the next waypoint.
             self._finish()
             return
-        if distance < arrival_tolerance and abs(self.yaw_error) < self.nav["yaw_tolerance_rad"]:
+        if distance < arrival_tolerance and abs(self.yaw_error) < yaw_tolerance:
             self._settling = True
             self.command[:3] = 0.0
             settled = (
@@ -339,7 +352,12 @@ class TaskPlanner:
                 if abs(e) > tolerance * 0.65 and direction > 0.7:
                     self.command[i] = np.sign(e) * max(abs(self.command[i]), minimum[i])
             if abs(ye) > self.nav["yaw_tolerance_rad"]:
-                self.command[2] = np.sign(ye) * max(abs(self.command[2]), minimum[2])
+                yaw_minimum = minimum[2]
+                if self.step.route == "gravel" and point["name"] == "gravel_entry":
+                    # This policy responds slowly to weak in-place turning commands.
+                    # Keep within the selected profile's cap, including when it is lower.
+                    yaw_minimum = max(yaw_minimum, min(0.45, limits[2]))
+                self.command[2] = np.sign(ye) * max(abs(self.command[2]), yaw_minimum)
             self.command[:3] = np.clip(self.command[:3], -limits, limits)
         corridor = self.cfg.get("corridors", {}).get(self.step.route if self.step else "")
         if corridor and self.finished_steps > 0:

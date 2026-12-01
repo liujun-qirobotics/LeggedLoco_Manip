@@ -9,6 +9,7 @@ Run from the repository root after sourcing activate_leggedmanip.sh.
 import sys
 import unittest
 from collections import deque
+from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
@@ -225,6 +226,23 @@ class ScenePlannerChecks(unittest.TestCase):
         np.testing.assert_allclose(session.cfg["navigation"]["speed_profiles"]["ramp"], ramp_before)
         with self.assertRaises(ValueError):
             session.apply_speed_profile("ramp", [2.0, 0.1, 0.2])
+
+    def test_gravel_entry_yaw_minimum_is_scoped_and_globally_bounded(self):
+        c = self.controller
+        cfg = deepcopy(self.cfg)
+        planner = TaskPlanner(cfg)
+        cfg["navigation"]["speed_profiles"]["gravel"][2] = 0.2
+        state = c.state()
+        state.base_position[:2] = [11.4, -0.9]
+        state.base_quaternion[:] = quaternion(Rotation.from_euler("z", 0.0))
+        planner.command = c.command.copy()
+        planner.step = Step("nav", "gravel_entry", dict(cfg["routes"]["gravel"][0]), "gravel")
+        planner._settling = False
+        planner._navigate(state, 0.02)
+        self.assertAlmostEqual(planner.command[2], 0.45)
+        cfg["velocity_limits"][2] = 0.3
+        planner._navigate(state, 0.02)
+        self.assertAlmostEqual(planner.command[2], 0.3)
 
 
 if __name__ == "__main__":

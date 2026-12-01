@@ -431,7 +431,7 @@ class MissionPanel:
         )
 
     def _build_speed_profiles(self, parent):
-        card = self._card(parent, "SPEED PROFILES", "Command caps: Vx / Vy (m/s), yaw (rad/s). Apply affects this run.")
+        card = self._card(parent, "SPEED PROFILES", "Vx / Vy (m/s), yaw (rad/s). Gravel entry yaw minimum cap: 0.45.")
         card.pack(fill="x", pady=(12, 0))
         row = tk.Frame(card, bg=CARD)
         row.pack(fill="x")

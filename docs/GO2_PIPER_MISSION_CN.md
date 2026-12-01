@@ -28,7 +28,7 @@ python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper_scene.py
 
 ## 速度设置与字体
 
-右侧 **SPEED PROFILES** 选择配置组，填写 `Vx / Vy / Yaw` 后点 **Apply**，立即影响本次运行。前两个量单位为 m/s，Yaw 单位为 rad/s。它们是速度指令上限，实际速度显示在 **LIVE STATUS** 中。较小指令可能不触发该策略的步态。
+右侧 **SPEED PROFILES** 选择配置组，填写 `Vx / Vy / Yaw` 后点 **Apply**，立即影响本次运行。前两个量单位为 m/s，Yaw 单位为 rad/s。它们是速度指令上限，实际速度显示在 **LIVE STATUS** 中。较小指令可能不触发该策略的步态。碎石入口对齐阶段有一个特殊规则：当 gravel 的 yaw 上限低于 0.45 rad/s 时，该阶段临时提升到 0.45 rad/s（仍受全局上限约束），防止策略原地缓慢转向；面板与任务日志会提示。其余阶段仍遵循所选上限。
 
 | 配置组 | Vx | Vy | Yaw | 用途 |
 |---|---:|---:|---:|---|
