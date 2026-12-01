@@ -36,6 +36,16 @@ def blend_quaternion(a, b, fraction):
     return quaternion(r * Rotation.from_rotvec((r.inv() * rotation(b)).as_rotvec() * fraction))
 
 
+def rotate_pose_about_axis(position, orientation, pivot, axis, angle):
+    """Rotate a world-frame pose about a measured world-frame hinge line."""
+    axis = np.asarray(axis, dtype=float)
+    length = np.linalg.norm(axis)
+    if not np.isfinite(axis).all() or length < 1e-8 or not np.isfinite(angle):
+        raise ValueError("Invalid handle rotation axis or angle")
+    turn = Rotation.from_rotvec(axis / length * angle)
+    return pivot + turn.apply(np.asarray(position) - pivot), quaternion(turn * rotation(orientation))
+
+
 def world_to_mixed(position, orientation, link_position, link_quaternion):
     """Match the actual WBC reward: local XY, world Z, local quaternion.
 

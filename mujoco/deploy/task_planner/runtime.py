@@ -267,7 +267,7 @@ def run_loop(session, args, panel, viewer):
                 s.mode = "auto"
                 s.start_task(s.pending_task)
             if s.planner.active:
-                turning_handle = bool(s.planner.step and s.planner.step.value == "door_turn")
+                turning_handle = bool(s.planner.step and s.planner.step.kind == "handle_turn")
                 desired = s.planner.tick(state, s.control_dt)
                 if turning_handle and s.planner.step is None and s.planner.phase != "FAILED":
                     s.data.eq_active[s.controller.latch] = 0

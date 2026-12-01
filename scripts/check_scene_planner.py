@@ -19,7 +19,14 @@ import mujoco
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mujoco/deploy"))
 
 from task_planner.controller import POLICY_JOINTS, PolicyController
-from task_planner.geometry import mixed_to_world, nominal_pose, quaternion, rotation, world_to_mixed
+from task_planner.geometry import (
+    mixed_to_world,
+    nominal_pose,
+    quaternion,
+    rotate_pose_about_axis,
+    rotation,
+    world_to_mixed,
+)
 from task_planner.panel import MissionPanel
 from task_planner.planner import Step, TaskPlanner
 from task_planner.runtime import CONFIG_DIR, DeploymentSession, build_parser, consume_panel_requests, load_configuration
@@ -114,6 +121,21 @@ class ScenePlannerChecks(unittest.TestCase):
         for _ in range(1500):
             mujoco.mj_step(model, data)
         self.assertLess(abs(data.qpos[pos]), 0.05)
+
+    def test_handle_trajectory_rotates_position_and_orientation_around_measured_axis(self):
+        state = self.controller.state()
+        axis, pivot = state.handle_axis, state.handle_pivot
+        point = state.handle_position
+        initial = quaternion(Rotation.from_euler("xyz", [-0.7, 0.2, 0.4]))
+        angle = 0.65
+        actual_point, actual_orientation = rotate_pose_about_axis(point, initial, pivot, axis, angle)
+        turn = Rotation.from_rotvec(axis * angle)
+        np.testing.assert_allclose(actual_point, pivot + turn.apply(point - pivot), atol=1e-10)
+        np.testing.assert_allclose(
+            rotation(actual_orientation).as_matrix(), (turn * rotation(initial)).as_matrix(), atol=1e-10
+        )
+        self.assertGreater(np.linalg.norm(actual_point - point), 0.02)
+        self.assertLess(actual_point[2], point[2])
 
     def test_panel_task_takeover_and_explicit_scene_reset(self):
         session = DeploymentSession(build_parser().parse_args(["--headless"]))

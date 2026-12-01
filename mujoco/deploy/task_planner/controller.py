@@ -45,6 +45,8 @@ class RobotState:
     handle_position: np.ndarray
     handle_angle: float
     handle_contacts: tuple[bool, bool]
+    handle_pivot: np.ndarray
+    handle_axis: np.ndarray
 
 
 class PolicyController:
@@ -71,7 +73,8 @@ class PolicyController:
         self.finger_geoms = [model.geom(f"finger{i}_mesh").id for i in (1, 2)]
         self.feet = [model.geom(leg).id for leg in ("FL", "FR", "RL", "RR")]
         self.door_q = int(model.jnt_qposadr[model.joint("door_hinge").id])
-        self.handle_q = int(model.jnt_qposadr[model.joint("door_handle_hinge").id])
+        self.handle_joint = model.joint("door_handle_hinge").id
+        self.handle_q = int(model.jnt_qposadr[self.handle_joint])
         self.handle_geom = model.geom("door_handle_front").id
         self.latch = model.equality("door_latch").id
         free = model.joint(int(model.body_jntadr[self.base])).id
@@ -155,6 +158,8 @@ class PolicyController:
             d.geom_xpos[self.handle_geom].copy(),
             float(d.qpos[self.handle_q]),
             tuple(handle_contacts),
+            d.xanchor[self.handle_joint].copy(),
+            d.xaxis[self.handle_joint].copy(),
         )
 
     def set_gripper(self, request):
