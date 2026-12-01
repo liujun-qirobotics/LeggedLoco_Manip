@@ -40,6 +40,8 @@ class RobotState:
     contacts: tuple[bool, bool]
     door_angle: float
     object_supported: bool
+    foot_contacts: tuple[bool, bool, bool, bool]  # FL, FR, RL, RR
+    foot_clearance: np.ndarray  # sphere bottom above the flat floor, metres
 
 
 class PolicyController:
@@ -51,10 +53,10 @@ class PolicyController:
         self.policy = torch.jit.load(str(policy_path), map_location="cpu").eval()
         self.qadr, self.vadr, self.act = self._indices(POLICY_JOINTS)
         order = [MODEL_JOINTS.index(n) for n in POLICY_JOINTS]
-        self.default = np.asarray(policy_cfg["default_angles"], dtype=float)[order]
-        self.kp = np.asarray(policy_cfg["kps"])[order]
-        self.kd = np.asarray(policy_cfg["kds"])[order]
-        self.scale = np.asarray(policy_cfg["action_scale"])[order]
+        self.default = np.asarray(policy_cfg["default_angles"], dtype=np.float32)[order]
+        self.kp = np.asarray(policy_cfg["kps"], dtype=np.float32)[order]
+        self.kd = np.asarray(policy_cfg["kds"], dtype=np.float32)[order]
+        self.scale = np.asarray(policy_cfg["action_scale"], dtype=np.float32)[order]
         self.ang_scale, self.vel_scale = policy_cfg["base_ang_vel_scale"], policy_cfg["joint_vel_scale"]
         self.fq, self.fv, self.fa = self._indices(["finger_joint1", "finger_joint2"])
         self.base = model.body("base_link").id
@@ -63,7 +65,8 @@ class PolicyController:
         self.tcp = model.site("grasp_tcp").id
         self.obj = model.body("pick_cylinder").id
         self.obj_geom = model.geom("pick_cylinder_geom").id
-        self.pads = [model.geom(f"finger{i}_pad").id for i in (1, 2)]
+        self.finger_geoms = [model.geom(f"finger{i}_mesh").id for i in (1, 2)]
+        self.feet = [model.geom(leg).id for leg in ("FL", "FR", "RL", "RR")]
         self.door_q = int(model.jnt_qposadr[model.joint("door_hinge").id])
         free = model.joint(int(model.body_jntadr[self.base])).id
         if model.jnt_type[free] != mujoco.mjtJoint.mjJNT_FREE:
@@ -71,12 +74,11 @@ class PolicyController:
         self.base_q, self.base_v = int(model.jnt_qposadr[free]), int(model.jnt_dofadr[free])
         self.marker = int(model.body_mocapid[model.body("ee_target").id])
         self.history = [np.zeros((3, n), dtype=np.float32) for n in (3, 3, 18, 18, 18, 3, 7)]
-        self.command = np.r_[np.zeros(3), nominal_pose(scene_cfg["home_pose"], data.xpos[self.link, 2])]
+        self.command = np.r_[np.zeros(3), nominal_pose(scene_cfg["home_pose"], scene_cfg["mount_z_offset"])]
         self.action = np.zeros(18, dtype=np.float32)
         self.target = self.default.copy()
-        self.finger_target = np.asarray(scene_cfg["gripper"]["open"], dtype=float)
+        self.finger_target = np.asarray(scene_cfg["gripper"]["initial"], dtype=float)
         self.finger_goal = self.finger_target.copy()
-        self.reset_history = True
         self.last_contacts = (False, False)
 
     def _indices(self, names):
@@ -92,7 +94,8 @@ class PolicyController:
         return self.model.jnt_qposadr[joints].copy(), self.model.jnt_dofadr[joints].copy(), np.array(actuators)
 
     def initialize(self, spawn):
-        self.data.qpos[self.qadr] = self.default
+        # MjData's original zero joint state, held toward config_wbc defaults by PD.
+        self.data.qpos[self.qadr] = 0.0
         self.data.qpos[self.fq] = self.finger_target
         self.data.qpos[self.base_q : self.base_q + 3] = spawn[:3]
         from scipy.spatial.transform import Rotation
@@ -102,7 +105,7 @@ class PolicyController:
         self.data.qpos[self.base_q + 3 : self.base_q + 7] = quaternion(Rotation.from_euler("z", spawn[3]))
         self.data.qvel[:] = 0.0
         mujoco.mj_forward(self.model, self.data)
-        self.command[3:] = nominal_pose(self.cfg["home_pose"], self.data.xpos[self.link, 2])
+        self.command[3:] = nominal_pose(self.cfg["home_pose"], self.cfg["mount_z_offset"])
 
     def state(self):
         d, m = self.data, self.model
@@ -110,13 +113,16 @@ class PolicyController:
         mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, self.base, velocity, 0)
         ov = np.zeros(6)
         mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, self.obj, ov, 0)
-        contacts, supported = [False, False], False
+        contacts, supported, foot_contacts = [False, False], False, [False] * 4
         supports = {m.geom("floor").id, m.geom("pick_support").id, m.geom("place_support").id}
         for c in d.contact:
             pair = {int(c.geom1), int(c.geom2)}
+            if c.dist <= 0.002:
+                for i, foot in enumerate(self.feet):
+                    foot_contacts[i] |= foot in pair
             if self.obj_geom in pair:
-                for i, pad in enumerate(self.pads):
-                    contacts[i] |= pad in pair
+                for i, geom in enumerate(self.finger_geoms):
+                    contacts[i] |= geom in pair
                 supported |= bool(pair & supports)
         self.last_contacts = tuple(contacts)
         return RobotState(
@@ -135,6 +141,8 @@ class PolicyController:
             tuple(contacts),
             float(d.qpos[self.door_q]),
             supported,
+            tuple(foot_contacts),
+            d.geom_xpos[self.feet, 2] - m.geom_size[self.feet, 0],
         )
 
     def set_gripper(self, request):
@@ -162,30 +170,31 @@ class PolicyController:
         fraction = min(1.0, self.cfg["ee_angular_speed_rad_s"] * dt / max(angle, 1e-9))
         self.command[6:10] = blend_quaternion(self.command[6:10], desired[6:10], fraction)
         # Base free-joint rotational velocity is expressed in the body frame in MuJoCo.
-        quat = self.data.qpos[self.base_q + 3 : self.base_q + 7]
+        qw, qx, qy, qz = self.data.qpos[self.base_q + 3 : self.base_q + 7].astype(np.float32)
+        two = np.float32(2.0)
+        gravity = np.array(
+            [two * (-qz * qx + qw * qy), -two * (qz * qy + qw * qx), np.float32(1.0) - two * (qw * qw + qz * qz)],
+            dtype=np.float32,
+        )
         chunks = [
-            self.data.qvel[self.base_v + 3 : self.base_v + 6] * self.ang_scale,
-            rotation(quat).inv().apply([0.0, 0.0, -1.0]),
-            self.data.qpos[self.qadr] - self.default,
-            self.data.qvel[self.vadr] * self.vel_scale,
+            self.data.qvel[self.base_v + 3 : self.base_v + 6].astype(np.float32) * self.ang_scale,
+            gravity,
+            self.data.qpos[self.qadr].astype(np.float32) - self.default,
+            self.data.qvel[self.vadr].astype(np.float32) * self.vel_scale,
             self.action,
             self.command[:3],
             self.command[3:],
         ]
         for history, values in zip(self.history, chunks):
-            if self.reset_history:
-                history[:] = values
-            else:
-                history[:-1] = history[1:]
-                history[-1] = values
-        self.reset_history = False
+            history[:-1] = history[1:]
+            history[-1] = values
         obs = np.concatenate([h.ravel() for h in self.history]).clip(-100.0, 100.0)
-        with torch.inference_mode():
-            out = self.policy(torch.from_numpy(obs).reshape(1, -1)).numpy().reshape(-1)
-        if out.shape != (18,) or not np.isfinite(out).all():
-            raise RuntimeError("Policy returned invalid actions")
-        ramp = np.clip(policy_elapsed / self.cfg["policy_ramp_s"], 0.0, 1.0)
-        self.action = np.clip(out, -20.0, 20.0) * ramp
+        if policy_elapsed > 0.0:
+            with torch.inference_mode():
+                out = self.policy(torch.from_numpy(obs).reshape(1, -1)).numpy().reshape(-1)
+            if out.shape != (18,) or not np.isfinite(out).all():
+                raise RuntimeError("Policy returned invalid actions")
+            self.action = np.clip(out, -20.0, 20.0)
         self.target = self.default + self.action * self.scale
         state = self.state()
         pos, q = mixed_to_world(self.command[3:], state.link_position, state.link_quaternion)

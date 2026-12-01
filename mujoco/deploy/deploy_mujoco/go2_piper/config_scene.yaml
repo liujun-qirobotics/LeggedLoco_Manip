@@ -7,18 +7,22 @@ scene_path: "{CURRENT_ROOT_DIR}/robots/go2_piper/scene_task.xml"
 simulation_duration: 600.0
 spawn: start
 link_body: Piper  # Isaac Lab's link0 is named Piper in this MuJoCo model.
-tcp_in_ee_m: [-0.0377, 0.0, 0.0]  # Midpoint of the two task-model finger pads.
+tcp_in_ee_m: [-0.03245, 0.0, 0.0]  # Midpoint of the original finger meshes.
 startup_s: 3.0
-policy_ramp_s: 1.0
-home_pose: [0.5, 0.0, 0.5]
+home_pose: [0.5, 0.0, 0.4]
+mount_z_offset: 0.45  # Match the original KeyboardController, independent of body motion.
+manual_velocity_limits: [0.40, 0.25, 0.40]
 velocity_limits: [0.45, 0.25, 0.50]
 acceleration_limits: [0.45, 0.45, 0.70]
 ee_position_limits: [[0.40, 0.75], [-0.35, 0.35], [0.10, 0.80]]
 ee_speed_m_s: 0.10
 ee_angular_speed_rad_s: 0.65
 navigation:
-  velocity_limits: [0.30, 0.25, 0.40]
-  carrying_velocity_limits: [0.45, 0.25, 0.40]
+  speed_profiles:
+    flat: [0.40, 0.25, 0.40]
+    ramp: [0.30, 0.15, 0.30]
+    gravel: [0.30, 0.15, 0.30]
+    carry: [0.45, 0.25, 0.40]
   carrying_minimum_command: [0.40, 0.25, 0.35]
   # This exported policy tends to stand under smaller translation commands.
   minimum_moving_command: [0.30, 0.25, 0.35]
@@ -53,6 +57,7 @@ manipulation:
   min_lift_m: 0.045
   verify_s: 1.0
 gripper:
+  initial: [0.0, 0.0]  # Original fixed-finger resting configuration.
   open: [0.03, -0.03]
   close: [-0.006, 0.006]
   kp: 180.0
@@ -67,12 +72,12 @@ door:
   minimum_open_angle_rad: -0.9
   arc_duration_s: 12.0
 spawns:
-  start: [0.0, -2.7, 0.35, 0.0]
-  ramp: [0.8, -2.2, 0.35, 0.0]
-  gravel: [11.4, -0.9, 0.35, 1.5707963]
-  pick: [11.4, 3.25, 0.35, 1.5707963]
-  door: [8.0, -1.78, 0.35, 0.0]
-  place: [0.0, 2.75, 0.35, 1.5707963]
+  start: [0.0, -2.7, 0.5, 0.0]
+  ramp: [0.8, -2.2, 0.5, 0.0]
+  gravel: [11.4, -0.9, 0.5, 1.5707963]
+  pick: [11.4, 3.25, 0.5, 1.5707963]
+  door: [8.0, -1.78, 0.5, 0.0]
+  place: [0.0, 2.75, 0.5, 1.5707963]
 routes:
   flat:
     - {name: forward_1, x: 0.35, y: -2.7, yaw: 0.0, stop: false}

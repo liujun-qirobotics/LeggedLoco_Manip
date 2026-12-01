@@ -91,7 +91,7 @@
   <worldbody>
     <light pos="0 0 1.5" dir="0 0 -1" directional="true"/>
 
-    <body name="base_link" pos="0 -2.7 0.35" euler="0 0 0" childclass="go2">
+    <body name="base_link" pos="0 -2.7 0.5" euler="0 0 0" childclass="go2">
       <inertial pos="0.021112 0 -0.005366" quat="-0.000543471 0.713435 -0.00173769 0.700719"
         mass="6.921"
         diaginertia="0.107027 0.0980771 0.0244531" />
@@ -277,17 +277,15 @@
                                   <body name="link7" pos="0 0 0.1358" quat="0.707105 0.707108 0 0">
                                       <inertial pos="0.000651232 -0.049193 0.00972259" quat="0.477798 0.572974 -0.518028 0.418398" mass="0.025" diaginertia="7.74531e-05 7.36783e-05 5.0886e-06" />
                                       <joint name="finger_joint1" axis="0 0 1" type="slide" range="-0.007 0.042" damping="1" armature="0.005"/>
-                                      <geom type="mesh" rgba="0.792157 0.819608 0.933333 1" mesh="link7" contype="0" conaffinity="0" group="2" />
-                                      <geom name="finger1_pad" type="box" pos="0 -0.0435 0.012" size="0.026 0.030 0.010" friction="1.2 0.01 0.001" condim="4" rgba="0.12 0.15 0.18 1"/>
+                                      <geom type="mesh" rgba="0.792157 0.819608 0.933333 1" name="finger1_mesh" mesh="link7" />
                                   </body>
                                   <body name="link8" pos="0 0 0.1358" quat="-2.59734e-06 -2.59735e-06 -0.707108 -0.707105">
                                       <inertial pos="0.000651232 -0.049193 0.00972259" quat="0.477798 0.572974 -0.518028 0.418398" mass="0.025" diaginertia="7.74531e-05 7.36783e-05 5.0886e-06" />
                                       <joint name="finger_joint2" axis="0 0 -1" type="slide" range="-0.042 0.007" damping="1" armature="0.005"/>
-                                      <geom type="mesh" rgba="0.792157 0.819608 0.933333 1" mesh="link8" contype="0" conaffinity="0" group="2" />
-                                      <geom name="finger2_pad" type="box" pos="0 -0.0435 0.012" size="0.026 0.030 0.010" friction="1.2 0.01 0.001" condim="4" rgba="0.12 0.15 0.18 1"/>
+                                      <geom type="mesh" rgba="0.792157 0.819608 0.933333 1" name="finger2_mesh" mesh="link8" />
                                   </body>
                                   <body name="end_effector" pos="0.0 0 0.13" quat="0.7071 0 -0.7071 0">
-                                    <site name="grasp_tcp" pos="-0.0377 0 0" size="0.008" rgba="0.15 0.9 0.75 1"/>
+                                    <site name="grasp_tcp" pos="-0.03245 0 0" size="0.001" rgba="0 0 0 0"/>
                                     <inertial pos="0 0 0" quat="1 0 0 0" mass="0.1" diaginertia="0.001 0.001 0.001"/>
                                     <geom size="0.01" pos="0 0 0" quat="0 0 0 1" contype="0" conaffinity="0" group="1" density="0"/>
 
@@ -307,6 +305,13 @@
     <!-- <geom name='floor' material="floor_mat" pos='0 0 0' size='4 4 0.1' type='plane' /> -->
 
   </worldbody>
+
+  <!-- Preserve self-collision exclusions of the original welded fingers. -->
+  <contact>
+    <exclude body1="link7" body2="link8"/>
+    <exclude body1="link7" body2="link5"/>
+    <exclude body1="link8" body2="link5"/>
+  </contact>
 
   <actuator>
     <!-- go2 -->

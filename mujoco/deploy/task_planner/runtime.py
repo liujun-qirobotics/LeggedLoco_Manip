@@ -40,7 +40,7 @@ def load_configuration(path):
         p = Path(value.replace("{CURRENT_ROOT_DIR}", str(MUJOCO_ROOT))).expanduser()
         return p.resolve() if p.is_absolute() else (path.parent / p).resolve()
 
-    for key in ("startup_s", "policy_ramp_s", "simulation_duration"):
+    for key in ("startup_s", "simulation_duration"):
         if not np.isfinite(cfg[key]) or cfg[key] <= 0:
             raise ValueError(f"{key} must be finite and positive")
     for key in ("velocity_limits", "acceleration_limits"):
@@ -98,7 +98,7 @@ class DeploymentSession:
 
     @property
     def ready(self):
-        return self.data.time >= self.cfg["startup_s"] + self.cfg["policy_ramp_s"] + 0.5
+        return self.data.time > self.cfg["startup_s"]
 
     def reset(self, spawn):
         if spawn not in self.cfg["spawns"]:
@@ -108,6 +108,7 @@ class DeploymentSession:
         self.controller = PolicyController(self.model, self.data, self.policy_path, self.pcfg, self.cfg)
         self.controller.initialize(self.cfg["spawns"][spawn])
         self.planner = TaskPlanner(self.cfg)
+        self.mode = "manual"
         self.manual = self.controller.command.copy()
         self.pending_task, self.task_started, self.step = None, False, 0
         self.timeline.append(dict(time=0.0, phase="RESET", message=spawn))
@@ -115,9 +116,38 @@ class DeploymentSession:
     def start_task(self, task):
         if not self.ready:
             raise ValueError("Wait for policy startup to finish")
+        if self.mode != "auto":
+            raise ValueError("Select AUTO before running a task")
         self.planner.start(task, self.controller.state(), self.controller.command)
         self.task_started = True
         self.pending_task = None
+
+    def set_mode(self, mode):
+        if mode not in ("manual", "auto"):
+            raise ValueError("Unknown control mode")
+        self.planner.stop(self.controller.command)
+        self.manual = self.planner.command.copy()
+        self.pending_task = None
+        self.mode = mode
+        self.planner.phase = "AUTO_IDLE" if mode == "auto" else "MANUAL"
+        self.planner._event("Auto ready: select and run a task" if mode == "auto" else "Manual control")
+
+    def apply_speed_profile(self, profile, values):
+        values = np.asarray(values, dtype=float)
+        if (
+            values.shape != (3,)
+            or not np.isfinite(values).all()
+            or np.any(values <= 0.0)
+            or np.any(values > np.asarray(self.cfg["velocity_limits"]) + 1e-9)
+        ):
+            raise ValueError(f"Speed caps must be positive and <= {self.cfg['velocity_limits']}")
+        if profile == "manual":
+            self.cfg["manual_velocity_limits"] = values.tolist()
+        elif profile in self.cfg["navigation"]["speed_profiles"]:
+            self.cfg["navigation"]["speed_profiles"][profile] = values.tolist()
+        else:
+            raise ValueError("Unknown speed profile")
+        self.planner._event(f"Applied {profile} speed caps: {values.tolist()}")
 
     def record(self, state):
         p = self.planner
@@ -139,6 +169,9 @@ class DeploymentSession:
                     position_error=p.position_error,
                     orientation_error=p.yaw_error,
                     contacts=state.contacts,
+                    mode=self.mode,
+                    foot_contacts=state.foot_contacts,
+                    foot_clearance=state.foot_clearance.tolist(),
                     door_angle=state.door_angle,
                     phase=p.phase,
                     step=p.step.name if p.step else None,
@@ -164,6 +197,8 @@ class DeploymentSession:
             object_position=state.object_position.tolist(),
             ee_position=state.ee_position.tolist(),
             tcp_position=state.tcp_position.tolist(),
+            foot_contacts=state.foot_contacts,
+            foot_clearance=state.foot_clearance.tolist(),
             door_angle=state.door_angle,
             timeline=self.timeline,
             samples=self.records,
@@ -179,10 +214,16 @@ def consume_panel_requests(panel, session):
         request, value = panel.requests.popleft()
         try:
             if request == "stop":
-                session.planner.stop(session.controller.command)
-                session.manual = session.planner.command.copy()
-                session.pending_task = None
+                session.set_mode("manual")
                 panel.sync_manual(session.manual, session.controller.state().link_position[2])
+            elif request == "mode":
+                session.set_mode(value)
+                panel.keys.clear()
+                panel.sync_manual(session.manual, session.cfg["mount_z_offset"])
+            elif request == "speed":
+                session.apply_speed_profile(value["profile"], value["limits"])
+                if value["profile"] == "manual":
+                    panel.refresh_manual_limits()
             elif request == "reset":
                 if session.planner.active or session.planner.carrying:
                     raise ValueError("Stop and release the object before resetting the scene")
@@ -192,8 +233,8 @@ def consume_panel_requests(panel, session):
                 session.start_task(value)
                 panel.keys.clear()
             elif request == "gripper":
-                if session.planner.active:
-                    raise ValueError("Stop the task before manually controlling fingers")
+                if session.mode != "manual":
+                    raise ValueError("Select MANUAL before controlling fingers")
                 session.controller.set_gripper(value)
                 if value == "open":
                     session.planner.carrying = False
@@ -205,6 +246,11 @@ def run_loop(session, args, panel, viewer):
     s = session
     while s.data.time < s.duration and (viewer is None or viewer.is_running()) and (panel is None or panel.alive):
         wall_step = time.monotonic()
+        s.controller.apply_torques(s.dt)
+        mujoco.mj_step(s.model, s.data)
+        s.step += 1
+        if not np.isfinite(s.data.qpos).all() or not np.isfinite(s.data.qvel).all():
+            raise RuntimeError("Simulation became non-finite")
         if s.step % s.decimation == 0:
             if panel:
                 panel.pump()
@@ -213,6 +259,7 @@ def run_loop(session, args, panel, viewer):
                 consume_panel_requests(panel, s)
             state = s.controller.state()
             if s.ready and s.pending_task:
+                s.mode = "auto"
                 s.start_task(s.pending_task)
             if s.planner.active:
                 desired = s.planner.tick(state, s.control_dt)
@@ -224,19 +271,13 @@ def run_loop(session, args, panel, viewer):
                     if panel:
                         panel.sync_manual(s.manual, state.link_position[2])
             else:
-                desired = panel.manual_command(state) if panel and s.ready else s.manual
-            if s.data.time >= s.cfg["startup_s"]:
-                s.controller.update(desired, s.control_dt, s.data.time - s.cfg["startup_s"])
+                desired = panel.manual_command(state) if panel and s.ready and s.mode == "manual" else s.manual
+            s.controller.update(desired, s.control_dt, s.data.time - s.cfg["startup_s"])
             s.record(state)
             if panel and s.step % 20 == 0:
-                panel.update(state, s.planner, float(s.data.time), s.ready, s.controller.command)
+                panel.update(state, s.planner, float(s.data.time), s.ready, s.controller.command, s.mode)
             if args.headless and s.task_started and not s.planner.active and not args.keep_running:
                 break
-        s.controller.apply_torques(s.dt)
-        mujoco.mj_step(s.model, s.data)
-        s.step += 1
-        if not np.isfinite(s.data.qpos).all() or not np.isfinite(s.data.qvel).all():
-            raise RuntimeError("Simulation became non-finite")
         if viewer and s.step % s.decimation == 0:
             viewer.sync()
         if not args.headless or args.realtime:

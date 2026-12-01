@@ -7,17 +7,22 @@
   <include file="../../scenes/multitask/task_objects.xml"/>
   <statistic center="5.5 0 0.4" extent="9"/>
   <visual>
-    <headlight diffuse="0.7 0.7 0.7" ambient="0.4 0.4 0.4"/>
-    <global azimuth="135" elevation="-25" offwidth="1600" offheight="1000"/>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.3 0.3 0.3" specular="0 0 0"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+    <global azimuth="-130" elevation="-20"/>
   </visual>
   <asset>
-    <texture name="task_floor" type="2d" builtin="checker" rgb1="0.16 0.20 0.24" rgb2="0.19 0.23 0.27" width="512" height="512"/>
-    <material name="task_floor_mat" texture="task_floor" texrepeat="15 10" texuniform="true"/>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072"/>
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge" rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3"
+      markrgb="0.8 0.8 0.8" width="300" height="300"/>
+    <material name="groundplane" texture="groundplane" texuniform="true" texrepeat="5 5" reflectance="0.2"/>
+    <texture name="grid" type="2d" builtin="checker" width="512" height="512" rgb1=".1 .2 .3" rgb2=".2 .3 .4"/>
+    <material name="grid_mat" texture="grid" texrepeat="1 1" texuniform="true" reflectance=".2"/>
   </asset>
   <worldbody>
-    <light pos="5 0 8" dir="0 0 -1" directional="true"/>
-    <geom name="floor" type="plane" size="0 0 0.05" material="task_floor_mat" friction="1.0 0.005 0.0001"/>
-    <body name="ee_target" mocap="true" pos="0.5 -2.7 0.5">
+    <light pos="0 0 1.5" dir="0 0 -1" directional="true"/>
+    <geom name="floor" type="plane" size="0 0 0.05" material="groundplane" friction="1.5 0.5 0.5"/>
+    <body name="ee_target" mocap="true" pos="0.5 -2.7 0.4">
       <geom type="sphere" size="0.018" rgba="0.2 0.95 0.75 0.65" contype="0" conaffinity="0"/>
     </body>
   </worldbody>

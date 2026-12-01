@@ -19,7 +19,8 @@ import mujoco
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mujoco/deploy"))
 
 from task_planner.controller import POLICY_JOINTS, PolicyController
-from task_planner.geometry import mixed_to_world, quaternion, rotation, world_to_mixed
+from task_planner.geometry import mixed_to_world, nominal_pose, quaternion, rotation, world_to_mixed
+from task_planner.panel import MissionPanel
 from task_planner.planner import Step, TaskPlanner
 from task_planner.runtime import CONFIG_DIR, DeploymentSession, build_parser, consume_panel_requests, load_configuration
 
@@ -111,15 +112,67 @@ class ScenePlannerChecks(unittest.TestCase):
         session.data.time = 5.0
         panel.requests.append(("task", "flat"))
         consume_panel_requests(panel, session)
+        self.assertFalse(session.planner.active)
+        panel.requests.append(("mode", "auto"))
+        panel.requests.append(("task", "flat"))
+        consume_panel_requests(panel, session)
         self.assertTrue(session.planner.active)
+        self.assertEqual(session.mode, "auto")
         panel.requests.append(("stop", None))
         consume_panel_requests(panel, session)
         self.assertFalse(session.planner.active)
+        self.assertEqual(session.mode, "manual")
         panel.requests.append(("reset", "pick"))
         consume_panel_requests(panel, session)
         self.assertFalse(session.ready)
         self.assertEqual(session.spawn, "pick")
         np.testing.assert_allclose(session.controller.state().base_position, session.cfg["spawns"]["pick"][:3])
+
+    def test_startup_uses_original_zero_state_command_and_history(self):
+        c = self.controller
+        np.testing.assert_array_equal(c.data.qpos[c.qadr], np.zeros(18))
+        np.testing.assert_array_equal(c.data.qpos[c.fq], [0.0, 0.0])
+        expected = np.r_[0.0, 0.0, 0.0, 0.5, 0.0, 0.4, np.cos(np.arctan(0.1) / 2), 0.0, np.sin(np.arctan(0.1) / 2), 0.0]
+        np.testing.assert_allclose(c.command, expected, atol=1e-12)
+        c.update(c.command.copy(), 0.02, -2.98)
+        np.testing.assert_array_equal(c.action, np.zeros(18))
+        np.testing.assert_array_equal(c.target, c.default)
+        for history in c.history:
+            np.testing.assert_array_equal(history[:2], 0.0)
+        np.testing.assert_allclose(self.model.geom_friction[self.model.geom("floor").id], [1.5, 0.5, 0.5])
+        for name in ("finger1_mesh", "finger2_mesh"):
+            self.assertEqual(self.model.geom_type[self.model.geom(name).id], mujoco.mjtGeom.mjGEOM_MESH)
+        self.assertFalse(any(self.model.geom(i).name.endswith("_pad") for i in range(self.model.ngeom)))
+
+    def test_manual_target_does_not_change_with_body_height(self):
+        class Var:
+            def __init__(self, value):
+                self.value = value
+
+            def get(self):
+                return self.value
+
+        panel = MissionPanel.__new__(MissionPanel)
+        panel.cfg, panel.keys = self.cfg, set()
+        panel.values = [Var(v) for v in [0.0, 0.0, 0.0, *self.cfg["home_pose"], 0.0, 0.0, 0.0]]
+        panel._pose_signature = tuple(v.get() for v in panel.values[3:])
+        panel._manual_pose = nominal_pose(self.cfg["home_pose"], self.cfg["mount_z_offset"])
+        state = self.controller.state()
+        before = panel.manual_command(state)
+        state.link_position[2] += 0.2
+        np.testing.assert_array_equal(before, panel.manual_command(state))
+
+    def test_terrain_caps_override_minimum_moving_command(self):
+        session = DeploymentSession(build_parser().parse_args(["--headless"]))
+        session.apply_speed_profile("flat", [0.17, 0.08, 0.10])
+        session.planner.start("flat", session.controller.state(), session.controller.command)
+        command = session.planner.tick(session.controller.state(), 0.02)
+        self.assertLessEqual(abs(command[0]), 0.17)
+        self.assertLessEqual(abs(command[1]), 0.08)
+        self.assertLessEqual(abs(command[2]), 0.10)
+        np.testing.assert_allclose(session.cfg["navigation"]["speed_profiles"]["ramp"], [0.3, 0.15, 0.3])
+        with self.assertRaises(ValueError):
+            session.apply_speed_profile("ramp", [2.0, 0.1, 0.2])
 
 
 if __name__ == "__main__":

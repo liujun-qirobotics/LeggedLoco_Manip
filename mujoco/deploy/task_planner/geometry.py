@@ -58,8 +58,8 @@ def mixed_to_world(command, link_position, link_quaternion):
 
 
 def nominal_pose(xyz, link_height, offsets=(0.0, 0.0, 0.0)):
-    """Training-style directional orientation plus user Euler offsets (radians)."""
+    """Original KeyboardController direction convention, with a fixed mount offset."""
     x, y, z = xyz
     rpy = np.array([0.0, -np.arctan2(z - link_height, np.hypot(x, y)), np.arctan2(y, x)])
-    rpy = np.clip(rpy + offsets, -np.pi / 4, np.pi / 3)
+    rpy = rpy + offsets
     return np.r_[xyz, quaternion(Rotation.from_euler("xyz", rpy))]

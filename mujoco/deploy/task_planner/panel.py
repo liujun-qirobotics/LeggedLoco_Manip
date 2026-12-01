@@ -6,8 +6,14 @@
 from __future__ import annotations
 
 import math
+import os
+import shutil
+import subprocess
 import tkinter as tk
 from collections import deque
+from contextlib import suppress
+from pathlib import Path
+from tkinter import font as tkfont
 from tkinter import ttk
 
 import numpy as np
@@ -18,19 +24,39 @@ BG, CARD, INK, MUTED = "#0b1220", "#141f30", "#e8eef5", "#91a3b9"
 ACCENT, BORDER, RED, GOLD = "#54dfc3", "#25354b", "#fa7a87", "#e7bd73"
 
 
+def register_core_times_font():
+    """Conda Tk without Xft needs the user font directory on the X11 font path."""
+    font_dir = Path.home() / ".local/share/fonts/TimesNewRoman"
+    if os.environ.get("DISPLAY") and (font_dir / "fonts.dir").is_file() and shutil.which("xset"):
+        with suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(["xset", "+fp", str(font_dir)], capture_output=True, timeout=2.0, check=False)
+
+
 class MissionPanel:
     def __init__(self, cfg):
         self.cfg, self.requests = cfg, deque()
+        register_core_times_font()
         self.root = tk.Tk(className="LeggedLocoManip")
         self.root.title("LeggedLoco / Manip  ·  Mission Control")
-        self.root.geometry("1320x960")
-        self.root.minsize(1120, 900)
+        self.root.geometry("1420x1000")
+        self.root.minsize(1200, 900)
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.alive, self.keys, self.automatic = True, set(), False
+        self.font_family = "Times New Roman"
+        for name in tkfont.names(self.root):
+            tkfont.nametofont(name, self.root).configure(family=self.font_family)
+        self.root.option_add("*Font", (self.font_family, 10))
+        self.mode = tk.StringVar(value="manual")
+        self.speed_profile = tk.StringVar(value="flat")
+        self.speed_values = [tk.StringVar(value=str(v)) for v in cfg["navigation"]["speed_profiles"]["flat"]]
+        self.manual_widgets, self.gripper_buttons = [], []
+        self.velocity_status = tk.StringVar(value="Command 0.00 / 0.00 / 0.00")
+        self._manual_pose = nominal_pose(cfg["home_pose"], cfg["mount_z_offset"])
         self.selected = tk.StringVar(value="flat")
         self.spawn = tk.StringVar(value=cfg["spawn"])
         self.values = [tk.DoubleVar(value=float(v)) for v in [0.0, 0.0, 0.0, *cfg["home_pose"], 0.0, 0.0, 0.0]]
+        self._pose_signature = tuple(v.get() for v in self.values[3:])
         self.status = tk.StringVar(value="STABILIZING")
         self.detail = tk.StringVar(value="Preparing policy and scene")
         self.readouts = {}
@@ -44,6 +70,8 @@ class MissionPanel:
     def _style(self):
         style = ttk.Style(self.root)
         style.theme_use("clam")
+        style.configure(".", font=(self.font_family, 10))
+        style.configure("TSpinbox", fieldbackground=BG, foreground=INK, arrowcolor=ACCENT)
         style.configure(
             "TCombobox",
             fieldbackground=CARD,
@@ -64,6 +92,7 @@ class MissionPanel:
         )
         self.root.option_add("*TCombobox*Listbox.background", CARD)
         self.root.option_add("*TCombobox*Listbox.foreground", INK)
+        self.root.option_add("*TCombobox*Listbox.font", (self.font_family, 10))
 
     def _label(self, parent, text="", *, color=INK, size=11, bold=False, **kw):
         return tk.Label(
@@ -71,7 +100,7 @@ class MissionPanel:
             text=text,
             fg=color,
             bg=parent.cget("bg"),
-            font=("DejaVu Sans", size, "bold" if bold else "normal"),
+            font=("Times New Roman", size, "bold" if bold else "normal"),
             **kw,
         )
 
@@ -90,7 +119,7 @@ class MissionPanel:
             cursor="hand2",
             padx=14,
             pady=10,
-            font=("DejaVu Sans", 10, "bold"),
+            font=("Times New Roman", 10, "bold"),
             highlightthickness=0,
         )
 
@@ -110,6 +139,27 @@ class MissionPanel:
         self._label(branding, "MISSION CONTROL", size=17, bold=True).pack(anchor="w")
         self._label(branding, "GO2 + PIPER    /    MULTITASK ROOM", color=MUTED, size=9).pack(anchor="w", pady=(4, 0))
         self._label(top, "WBC  ·  50 Hz", color=ACCENT, size=10, bold=True).pack(side="right")
+        mode_box = tk.Frame(top, bg=BG)
+        mode_box.pack(side="right", padx=25)
+        self._label(mode_box, "CONTROL MODE", color=MUTED, size=9).pack(side="left", padx=(0, 10))
+        for label, mode in (("MANUAL", "manual"), ("AUTO", "auto")):
+            tk.Radiobutton(
+                mode_box,
+                text=label,
+                variable=self.mode,
+                value=mode,
+                indicatoron=False,
+                command=lambda m=mode: self.requests.append(("mode", m)),
+                bg=CARD,
+                fg=INK,
+                selectcolor="#265448",
+                activebackground=BORDER,
+                activeforeground=INK,
+                relief="flat",
+                padx=16,
+                pady=10,
+                font=(self.font_family, 11, "bold"),
+            ).pack(side="left", padx=3)
         strip = tk.Frame(self.root, bg=BG, padx=25)
         strip.pack(fill="x", pady=(0, 16))
         for title in ("BASE / WORLD", "END EFFECTOR / WORLD", "OBJECT / CONTACT", "MISSION / TIME"):
@@ -162,7 +212,7 @@ class MissionPanel:
                 fg=INK,
                 activebackground="#315c53",
                 activeforeground=INK,
-                font=("DejaVu Sans", 9),
+                font=("Times New Roman", 9),
                 relief="flat",
                 bd=0,
                 padx=8,
@@ -174,18 +224,20 @@ class MissionPanel:
             routes.columnconfigure(i, weight=1)
         row = tk.Frame(task_card, bg=CARD)
         row.pack(fill="x", pady=(12, 0))
-        self._button(
+        self.run_button = self._button(
             row, "Run selected  →", lambda: self.requests.append(("task", self.selected.get())), primary=True
-        ).pack(side="left")
-        self._button(row, "Mission · beta", lambda: self.requests.append(("task", "mission"))).pack(side="left", padx=8)
+        )
+        self.run_button.pack(side="left")
+        self.mission_button = self._button(row, "Mission · beta", lambda: self.requests.append(("task", "mission")))
+        self.mission_button.pack(side="left", padx=8)
         self._button(row, "Stop / take over", self.stop, danger=True).pack(side="right")
         controls = self._card(right, "MANUAL CONTROL", "Hold W/S · A/D · Q/E   /   release to stop   /   Space = stop")
         controls.pack(fill="x")
         for i, (label, low, high, unit) in enumerate(
             (
-                ("Forward", -self.cfg["velocity_limits"][0], self.cfg["velocity_limits"][0], "m/s"),
-                ("Lateral", -self.cfg["velocity_limits"][1], self.cfg["velocity_limits"][1], "m/s"),
-                ("Turn", -self.cfg["velocity_limits"][2], self.cfg["velocity_limits"][2], "rad/s"),
+                ("Forward", -self.cfg["manual_velocity_limits"][0], self.cfg["manual_velocity_limits"][0], "m/s"),
+                ("Lateral", -self.cfg["manual_velocity_limits"][1], self.cfg["manual_velocity_limits"][1], "m/s"),
+                ("Turn", -self.cfg["manual_velocity_limits"][2], self.cfg["manual_velocity_limits"][2], "rad/s"),
                 ("EE X · link0", 0.40, 0.75, "m"),
                 ("EE Y · link0", -0.35, 0.35, "m"),
                 ("EE Z · world", 0.10, 0.80, "m"),
@@ -216,6 +268,7 @@ class MissionPanel:
                 command=lambda _, idx=i: self._scale_change(idx),
             )
             scale.pack(side="left", fill="x", expand=True)
+            self.manual_widgets.append(scale)
             if i < 3:
                 scale.bind("<ButtonRelease-1>", lambda _, idx=i: self.values[idx].set(0.0))
             self._label(row, textvariable=self.values[i], color=INK, size=9, width=6, anchor="e").pack(side="left")
@@ -223,25 +276,27 @@ class MissionPanel:
         fingers = tk.Frame(controls, bg=CARD)
         fingers.pack(fill="x", pady=(10, 0))
         for label, value in (("Open fingers", "open"), ("Close", "close"), ("Hold", "hold")):
-            self._button(fingers, label, lambda v=value: self.requests.append(("gripper", v))).pack(
-                side="left", padx=(0, 5)
-            )
+            button = self._button(fingers, label, lambda v=value: self.requests.append(("gripper", v)))
+            button.pack(side="left", padx=(0, 5))
+            self.gripper_buttons.append(button)
+        self._build_speed_profiles(right)
         status = self._card(right, "LIVE STATUS")
         status.pack(fill="both", expand=True, pady=(14, 0))
         self._label(status, textvariable=self.status, color=ACCENT, size=13, bold=True).pack(anchor="w", pady=(12, 3))
         self._label(status, textvariable=self.detail, color=MUTED, size=9, wraplength=360, justify="left").pack(
             anchor="w", pady=(0, 12)
         )
+        self._label(status, textvariable=self.velocity_status, color=INK, size=9).pack(anchor="w", pady=(0, 10))
         self.progress = ttk.Progressbar(status, style="Mission.Horizontal.TProgressbar", maximum=1.0)
         self.progress.pack(fill="x")
         self.event_log = tk.Text(
             status,
             bg=CARD,
             fg=MUTED,
-            height=3,
+            height=2,
             bd=0,
             highlightthickness=0,
-            font=("DejaVu Sans Mono", 8),
+            font=("Times New Roman", 8),
             wrap="word",
             state="disabled",
         )
@@ -259,16 +314,57 @@ class MissionPanel:
             side="right"
         )
 
+    def _build_speed_profiles(self, parent):
+        card = self._card(parent, "SPEED PROFILES", "Command caps: Vx / Vy (m/s), yaw (rad/s). Apply affects this run.")
+        card.pack(fill="x", pady=(12, 0))
+        row = tk.Frame(card, bg=CARD)
+        row.pack(fill="x")
+        select = ttk.Combobox(
+            row,
+            textvariable=self.speed_profile,
+            values=("manual", "flat", "ramp", "gravel", "carry"),
+            state="readonly",
+            width=9,
+        )
+        select.pack(side="left", padx=(0, 8))
+        select.bind("<<ComboboxSelected>>", self._load_speed_profile)
+        for label, var in zip(("Vx", "Vy", "Yaw"), self.speed_values):
+            self._label(row, label, color=MUTED, size=9).pack(side="left", padx=(3, 1))
+            ttk.Spinbox(row, textvariable=var, from_=0.01, to=1.0, increment=0.01, width=5).pack(side="left")
+        self._button(row, "Apply", self._apply_speed_profile).pack(side="right", padx=(5, 0))
+
+    def _load_speed_profile(self, _=None):
+        name = self.speed_profile.get()
+        values = (
+            self.cfg["manual_velocity_limits"] if name == "manual" else self.cfg["navigation"]["speed_profiles"][name]
+        )
+        for var, val in zip(self.speed_values, values):
+            var.set(f"{val:.2f}")
+
+    def _apply_speed_profile(self):
+        try:
+            values = [float(var.get()) for var in self.speed_values]
+        except ValueError:
+            self.detail.set("Speed caps must be numbers")
+            return
+        self.requests.append(("speed", {"profile": self.speed_profile.get(), "limits": values}))
+
+    def refresh_manual_limits(self):
+        for i, limit in enumerate(self.cfg["manual_velocity_limits"]):
+            self.manual_widgets[i].configure(from_=-limit, to=limit)
+            self.values[i].set(float(np.clip(self.values[i].get(), -limit, limit)))
+
     def _scale_change(self, index):
         if self.automatic and index >= 0:
             return  # Values never reach the controller until explicit takeover.
 
     def _press(self, event):
-        if event.keysym == "space" and not isinstance(event.widget, (tk.Entry, ttk.Combobox)):
+        text_input = isinstance(event.widget, (tk.Entry, ttk.Entry, ttk.Combobox, tk.Spinbox, ttk.Spinbox))
+        if event.keysym == "space" and not text_input:
             self.stop()
             return "break"
         key = event.keysym.lower()
-        if not self.automatic and not isinstance(event.widget, (tk.Entry, ttk.Combobox)) and key in "wasdqe":
+        if not self.automatic and not text_input and key in "wasdqe":
             self.keys.add(key)
             return "break"
         return None
@@ -296,27 +392,28 @@ class MissionPanel:
     def manual_command(self, state):
         velocity = np.array([v.get() for v in self.values[:3]])
         keys = self.keys
+        caps = np.asarray(self.cfg["manual_velocity_limits"])
         if keys:
-            velocity = np.array(
-                [
-                    0.40 * (("w" in keys) - ("s" in keys)),
-                    0.25 * (("a" in keys) - ("d" in keys)),
-                    0.40 * (("q" in keys) - ("e" in keys)),
-                ]
+            velocity = caps * np.array(
+                [("w" in keys) - ("s" in keys), ("a" in keys) - ("d" in keys), ("q" in keys) - ("e" in keys)]
             )
-        xyz = np.array([v.get() for v in self.values[3:6]])
-        offsets = np.radians([v.get() for v in self.values[6:9]])
-        return np.r_[velocity, nominal_pose(xyz, state.link_position[2], offsets)]
+        signature = tuple(v.get() for v in self.values[3:])
+        if signature != self._pose_signature:
+            self._manual_pose = nominal_pose(signature[:3], self.cfg["mount_z_offset"], np.radians(signature[3:]))
+            self._pose_signature = signature
+        return np.r_[np.clip(velocity, -caps, caps), self._manual_pose]
 
     def sync_manual(self, command, link_height):
         from .geometry import rotation
 
         for var, val in zip(self.values[:6], command[:6]):
             var.set(round(float(val), 3))
-        nominal = rotation(nominal_pose(command[3:6], link_height)[3:]).as_euler("xyz")
+        nominal = rotation(nominal_pose(command[3:6], self.cfg["mount_z_offset"])[3:]).as_euler("xyz")
         actual = rotation(command[6:10]).as_euler("xyz")
         for var, val in zip(self.values[6:], np.degrees(actual - nominal)):
             var.set(round(float(val), 1))
+        self._manual_pose = command[3:].copy()
+        self._pose_signature = tuple(v.get() for v in self.values[3:])
 
     def pump(self):
         if self.alive:
@@ -326,8 +423,17 @@ class MissionPanel:
             except tk.TclError:
                 self.alive = False
 
-    def update(self, state, planner, sim_time, ready, command):
-        self.automatic = planner.active
+    def update(self, state, planner, sim_time, ready, command, mode="manual"):
+        self.automatic = mode == "auto"
+        self.mode.set(mode)
+        for widget in self.manual_widgets + self.gripper_buttons:
+            widget.configure(state="normal" if ready and not self.automatic else "disabled")
+        for widget in (self.run_button, self.mission_button):
+            widget.configure(state="normal" if ready and self.automatic and not planner.active else "disabled")
+        self.velocity_status.set(
+            f"Command: {command[0]:+.2f} / {command[1]:+.2f} / {command[2]:+.2f}"
+            f"   |   actual speed: {np.linalg.norm(state.linear_velocity[:2]):.2f} m/s"
+        )
         self.status.set(planner.phase if ready else "STABILIZING")
         self.detail.set(planner.message if ready else "Preparing WBC policy; controls become active shortly")
         self.progress["value"] = planner.progress
@@ -370,7 +476,7 @@ class MissionPanel:
         box(1.5, -3.2, 5.5, -1.2, "#35404e")
         box(10.4, -0.35, 12.4, 2.15, "#4b4437")
         for x, y, label in ((3.5, -2.2, "RAMP"), (11.4, 0.9, "GRAVEL"), (11.4, 4.0, "PICK"), (0.0, 3.5, "PLACE")):
-            canvas.create_text(*point(x, y), text=label, fill=MUTED, font=("DejaVu Sans", 8))
+            canvas.create_text(*point(x, y), text=label, fill=MUTED, font=("Times New Roman", 8))
         hinge = np.array([8.8, -2.9])
         a = state.door_angle
         end = hinge + np.array([-1.4 * np.sin(a), 1.4 * np.cos(a)])

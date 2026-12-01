@@ -250,7 +250,11 @@ class TaskPlanner:
 
     def _navigate(self, state, dt):
         point = self.step.value
-        limits = np.asarray(self.nav["carrying_velocity_limits"] if self.carrying else self.nav["velocity_limits"])
+        terrain_route = self.step.route in ("flat", "ramp", "gravel")
+        profile = self.step.route if terrain_route else ("carry" if self.carrying else "flat")
+        limits = np.asarray(self.nav["speed_profiles"][profile])
+        if self.carrying and terrain_route:
+            limits = np.minimum(limits, self.nav["speed_profiles"]["carry"])
         error = np.array([point["x"], point["y"]]) - state.base_position[:2]
         distance = float(np.linalg.norm(error))
         heading = yaw(state.base_quaternion)
@@ -293,6 +297,7 @@ class TaskPlanner:
                     self.command[i] = np.sign(e) * max(abs(self.command[i]), minimum[i])
             if abs(ye) > self.nav["yaw_tolerance_rad"]:
                 self.command[2] = np.sign(ye) * max(abs(self.command[2]), minimum[2])
+            self.command[:3] = np.clip(self.command[:3], -limits, limits)
         corridor = self.cfg.get("corridors", {}).get(self.step.route if self.step else "")
         if corridor and self.finished_steps > 0:
             axis = 0 if corridor["axis"] == "x" else 1

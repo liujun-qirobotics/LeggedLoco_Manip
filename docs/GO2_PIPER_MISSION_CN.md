@@ -14,17 +14,35 @@ source ./activate_leggedmanip.sh
 python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper_scene.py
 ```
 
-同时打开 MuJoCo 和深色 Mission Control 面板。前约 4.5 个仿真秒用于站稳和策略渐入，之后可以直接操作。
+同时打开 MuJoCo 和深色 Mission Control 面板。前 3 个仿真秒由 PD 向 `config_wbc.yaml` 默认关节角站稳，随后进入策略控制。关节初值、零历史观测滚动及初始末端指令沿用原版，不再增加动作渐入。场景起点保持房间坐标，初始高度恢复为 0.5 m。
 
 ![Mission Control](imgs/mission_panel.png)
 
 - 左侧为俯视地图、路线预览及任务选择；右侧为手动控制、任务进度和状态记录。
-- 选择任务，点击 **Run selected**。自动任务期间，面板滑块不会抢占任务指令。
+- 右上角 **CONTROL MODE** 明确选择 **MANUAL / AUTO**。默认 MANUAL；切 AUTO 后待命，再选择任务并点击 **Run selected**。任务完成仍保持 AUTO，切 MANUAL 后恢复手动输入。自动模式下手动控件禁用。
 - 点击 **Stop / take over** 或按空格中止任务，速度指令平滑归零，保留当前末端参考，然后交回手动控制。停止不会自动松开夹爪。
 - 面板获得焦点时，按住 **W/S、A/D、Q/E** 控制前后、横移、转向。松开键或切走焦点会停止该键盘命令。速度滑块释放时回零。
 - 末端 X/Y 为 `link0` 局部坐标，Z 为世界高度；姿态滑块是相对训练默认朝向的角度偏移。MuJoCo 中对应 Isaac Lab `link0` 的 body 名是 `Piper`。
-- **Open fingers / Close / Hold** 单独控制夹爪。自动任务中要先停止才能手动操作夹爪。
+- **Open fingers / Close / Hold** 在 MANUAL 模式单独控制夹爪。新增的方块指腹已删除，夹爪使用原来的网格外观和碰撞，保留独立开合关节。
 - 底部 **Reset scene** 会显式重置整个仿真，并选择初始位置；活动任务或已验证持物状态下不能直接重置。自动流程不通过重置、吸附或修改物体位置来完成任务。
+
+## 速度设置与字体
+
+右侧 **SPEED PROFILES** 选择配置组，填写 `Vx / Vy / Yaw` 后点 **Apply**，立即影响本次运行。前两个量单位为 m/s，Yaw 单位为 rad/s。它们是速度指令上限，实际速度显示在 **LIVE STATUS** 中。较小指令可能不触发该策略的步态。
+
+| 配置组 | Vx | Vy | Yaw | 用途 |
+|---|---:|---:|---:|---|
+| manual | 0.40 | 0.25 | 0.40 | 手动键盘速度和滑块范围 |
+| flat | 0.40 | 0.25 | 0.40 | 平地自动路线及普通接近 |
+| ramp | 0.30 | 0.15 | 0.30 | 坡道自动路线 |
+| gravel | 0.30 | 0.15 | 0.30 | 碎石自动路线 |
+| carry | 0.45 | 0.25 | 0.40 | 普通持物搬运；在地形路线上与对应地形限制取较小值 |
+
+手动驾驶爬坡时，修改 `manual` 组；自动执行 Ramp 时，读取 `ramp` 组。Apply 只改本次运行。需要长期保存时，修改 `config_scene.yaml` 的 `manual_velocity_limits` 或 `navigation.speed_profiles`；输入不能超过同文件的全局 `velocity_limits`。
+
+默认末端位置为 `[0.5, 0, 0.4]`，姿态按原版键盘控制器的固定安装高度 0.45 m 计算，不随底盘实测高度重新计算。手动接管保留精确的末端参考。
+
+面板所有英文字体使用 Times New Roman。本机已安装原版字体到用户字体目录；字体文件不随仓库分发，换机需要安装对应字体。当前 Conda Tk 使用 X11 核心字体后端，面板会自动注册 `~/.local/share/fonts/TimesNewRoman/` 中已建立 `fonts.dir` 索引的字体。
 
 ## 任务与命令
 
@@ -81,7 +99,7 @@ python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper_scene.py --task mission -
 ## 配置与实现
 
 - `mujoco/deploy/deploy_mujoco/go2_piper/config_scene.yaml`：路线、任务门限、夹爪、停靠距离、末端反馈、出生点；通过 `policy_config` 读取现有 `config_wbc.yaml` 的策略和 PD 参数。
-- `mujoco/robots/go2_piper/scene_task.xml`：场景入口；`go2piper_task.xml` 为保留原模型的任务变体，补充两个夹爪关节、指腹碰撞与 TCP。
+- `mujoco/robots/go2_piper/scene_task.xml`：场景入口；`go2piper_task.xml` 为保留原模型的任务变体，保留独立开合关节和不可见 TCP，使用原夹爪网格；原版地板纹理、材质和摩擦参数已恢复。
 - `mujoco/scenes/multitask/`：房间、坡道、门、碎石及任务物体，来自 UNIFP_DEPLOY 的对应场景文件。
 - `mujoco/deploy/task_planner/geometry.py`：世界位姿与 WBC 混合坐标变换，使用完整 `link0` 姿态。
 - `controller.py`：按名称映射机器人关节和执行器，保持原部署的 210 维观测、18 维动作及历史顺序；门、物体和手指不混入策略观测。
@@ -96,11 +114,11 @@ python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper.py config_wbc.yaml
 
 ## 本次运行记录与范围
 
-本机无界面运行已完成平地路线、物理抓取抬升，以及完整的抓取→北侧路线搬运→放置→撤臂（约 118 个仿真秒）。完整任务试跑通过坡道后进入开门流程。开门轨迹与底盘跟随仍有接触、净空及策略响应限制，试跑未稳定达到配置的开门角度，因此 `door` 和 `mission` 在面板标注为 beta，不能视作已跑通的完整自主闭环。搬运放置入口同样依据实际接触与支撑状态决定成功，不会将轨迹执行结束视为物体已经放好。
+本机无界面运行已完成平地路线、物理抓取抬升，以及完整的抓取→北侧路线搬运→放置→撤臂（恢复原夹爪网格及地板后的本次运行耗时 114.64 个仿真秒）。完整任务试跑通过坡道后进入开门流程。开门轨迹与底盘跟随仍有接触、净空及策略响应限制，试跑未稳定达到配置的开门角度，因此 `door` 和 `mission` 在面板标注为 beta，不能视作已跑通的完整自主闭环。搬运放置入口同样依据实际接触与支撑状态决定成功，不会将轨迹执行结束视为物体已经放好。
 
 规划器使用 MuJoCo 世界位姿真值，固定路线不包含 SLAM 或自动避障。从当前位置到路线入口必须可直达。碎石为固定地形；当前策略训练地形是平面，地形迁移能力取决于该策略。默认模型来自当前部署目录，不会修改或重训策略。
 
-开发回归检查可运行 `python scripts/check_scene_planner.py`，覆盖混合坐标、动态物体与机器人索引隔离、停止接管及抓取成功条件。
+开发回归检查可运行 `python scripts/check_scene_planner.py`。当前 9 项检查覆盖启动初值与历史、静止末端参考、手自动接管、地形速度上限、原网格与地板、坐标转换及抓取成功条件。另做 25 秒同条件原版对比：10–25 秒采样中，两版四足接触率均为 100%；修复版末端指令变化为零，实际末端 X/Y/Z 峰峰值约为 0.73/0.45/0.04 mm，与原版接近。
 
 ## 仓库存储
 
