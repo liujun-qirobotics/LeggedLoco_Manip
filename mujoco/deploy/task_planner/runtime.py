@@ -169,6 +169,9 @@ class DeploymentSession:
                     position_error=p.position_error,
                     orientation_error=p.yaw_error,
                     contacts=state.contacts,
+                    handle_position=state.handle_position.tolist(),
+                    handle_contacts=state.handle_contacts,
+                    handle_angle=state.handle_angle,
                     mode=self.mode,
                     foot_contacts=state.foot_contacts,
                     foot_clearance=state.foot_clearance.tolist(),
@@ -248,6 +251,8 @@ def run_loop(session, args, panel, viewer):
         wall_step = time.monotonic()
         s.controller.apply_torques(s.dt)
         mujoco.mj_step(s.model, s.data)
+        if not s.planner.active and s.data.qpos[s.controller.handle_q] >= 0.30:
+            s.data.eq_active[s.controller.latch] = 0
         s.step += 1
         if not np.isfinite(s.data.qpos).all() or not np.isfinite(s.data.qvel).all():
             raise RuntimeError("Simulation became non-finite")
@@ -262,7 +267,10 @@ def run_loop(session, args, panel, viewer):
                 s.mode = "auto"
                 s.start_task(s.pending_task)
             if s.planner.active:
+                turning_handle = bool(s.planner.step and s.planner.step.value == "door_turn")
                 desired = s.planner.tick(state, s.control_dt)
+                if turning_handle and s.planner.step is None and s.planner.phase != "FAILED":
+                    s.data.eq_active[s.controller.latch] = 0
                 if s.planner.gripper_request:
                     s.controller.set_gripper(s.planner.gripper_request)
                     s.planner.gripper_request = None

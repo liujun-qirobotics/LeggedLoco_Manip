@@ -15,7 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .geometry import blend_quaternion, mixed_to_world, quaternion, rotation, world_to_mixed, wrap, yaw
+from .geometry import blend_quaternion, mixed_to_world, nominal_pose, quaternion, rotation, world_to_mixed, wrap, yaw
 
 
 @dataclass
@@ -112,11 +112,14 @@ class TaskPlanner:
             Step("dock_door", "Approach door handle"),
             Step("grip", "Open fingers", "open"),
             Step("ee", "Door pregrasp", "door_pregrasp"),
+            Step("ee", "Roll -45 degrees", "door_roll_pregrasp"),
             Step("ee", "Door handle", "door_grasp"),
             Step("grip", "Hold door handle", "door_close"),
+            Step("ee", "Turn handle +90 degrees", "door_turn"),
             Step("door_arc", "Swing door"),
             Step("grip", "Release handle", "open"),
             Step("ee", "Retract from door", "door_retract"),
+            Step("door_home", "Return arm to default"),
         ]
 
     def start(self, name, state, command):
@@ -153,7 +156,6 @@ class TaskPlanner:
             steps = (
                 self._route("ramp")
                 + self._door_steps()
-                + [Step("nav", "Pass open doorway", dict(x=9.6, y=-2.2, yaw=0.0))]
                 + self._route("gravel")
                 + self._pick_steps()
                 + self._route("return")
@@ -185,8 +187,10 @@ class TaskPlanner:
             self.step.value["y"] = 3.5 - self.manip["place_standoff_m"]
             self.step.value["tolerance"] = self.manip["place_docking_tolerance_m"]
         elif step.kind == "dock_door":
-            self.step = self._dock(self._handle_position(state.door_angle), state, heading=0.0)
-            self.step.value["y"] -= self.cfg["door"]["dock_lateral_m"]
+            self.step = self._dock(state.handle_position, state, heading=0.0)
+            self.step.value["x"] = float(state.handle_position[0] - 0.48)
+            # Align with the measured handle, leaving room inside the XY command limits.
+            self.step.value["y"] = float(state.handle_position[1] - 0.04)
         elif step.kind == "grip":
             self.gripper_request = "close" if step.value == "door_close" else step.value
             self._grasp_height = float(state.object_position[2]) if step.value == "close" else self._grasp_height
@@ -217,10 +221,22 @@ class TaskPlanner:
         q = self._horizontal(state)
         tcp = state.object_position.copy()
         forward = rotation(q).apply([1.0, 0.0, 0.0])
-        if mode in ("door_pregrasp", "door_grasp", "door_retract"):
-            tcp = self._handle_position(state.door_angle)
-            if mode != "door_grasp":
-                tcp -= forward * (0.12 if mode == "door_retract" else self.manip["approach_m"])
+        if mode == "door_retract":
+            # After crossing the doorway the handle can be outside lateral reach;
+            # retract from the actual hand, not from the distant lever.
+            return state.ee_position - 0.04 * forward, state.ee_quaternion.copy()
+        if mode in ("door_pregrasp", "door_roll_pregrasp", "door_grasp", "door_turn", "door_retract"):
+            tcp = state.handle_position.copy()
+            if mode in ("door_pregrasp", "door_roll_pregrasp", "door_retract"):
+                tcp -= forward * (0.08 if mode == "door_retract" else 0.04)
+            roll = (
+                -np.pi / 4
+                if mode in ("door_roll_pregrasp", "door_grasp")
+                else np.pi / 4
+                if mode == "door_turn"
+                else 0.0
+            )
+            q = quaternion(rotation(q) * Rotation.from_euler("x", roll))
         elif mode == "pregrasp":
             tcp -= forward * self.manip["approach_m"]
         elif mode == "lift":
@@ -235,8 +251,9 @@ class TaskPlanner:
     def _require_reachable(self, pose, state):
         cmd = world_to_mixed(*pose, state.link_position, state.link_quaternion)
         limits = np.asarray(self.cfg["ee_position_limits"])
-        if np.any(cmd[:3] < limits[:, 0] - 1e-6) or np.any(cmd[:3] > limits[:, 1] + 1e-6):
+        if np.any(cmd[:3] < limits[:, 0] - 1e-3) or np.any(cmd[:3] > limits[:, 1] + 1e-3):
             raise ValueError(f"EE target outside WBC command range: {np.round(cmd[:3], 3)}; adjust docking or target")
+        cmd[:3] = np.clip(cmd[:3], limits[:, 0], limits[:, 1])
         return cmd
 
     def _finish(self):
@@ -313,6 +330,68 @@ class TaskPlanner:
                 if abs(state.base_position[1 - axis] - corridor["center"]) > corridor["max_deviation"]:
                     raise ValueError("Robot left the configured terrain corridor")
 
+    def _tick_ee(self, state, dt):
+        self.command[:3] = 0.0
+        if self.step.value in ("door_grasp", "door_turn"):
+            # Contact may swing the door while approaching: track the moving handle.
+            self._goal_pose = self._ee_goal(self.step.value, state)
+            desired_local = world_to_mixed(*self._goal_pose, state.link_position, state.link_quaternion)
+            # The base can slide backwards when the hand meets the handle.
+            # Follow it before the goal leaves the arm's forward workspace.
+            if desired_local[0] > 0.62:
+                self.command[0] = 0.32
+        u = min(1.0, self.elapsed / self.manip["trajectory_s"])
+        smooth = u**3 * (10.0 - 15.0 * u + 6.0 * u * u)
+        start, goal = self._start_pose, self._goal_pose
+        # Close the physical EE loop around the policy's steady-state bias.
+        # This changes only its Cartesian command, never joint actions or physics.
+        if u >= 1.0:
+            self.ee_bias = np.clip(
+                self.ee_bias + (goal[0] - state.ee_position) * self.manip["feedback_gain_s_inv"] * dt,
+                -self.manip["max_feedback_bias_m"],
+                self.manip["max_feedback_bias_m"],
+            )
+        pose = (start[0] + (goal[0] - start[0]) * smooth, blend_quaternion(start[1], goal[1], smooth))
+        pose = (pose[0] + self.ee_bias, pose[1])
+        if self.step.value in ("door_grasp", "door_turn"):
+            mixed = world_to_mixed(*pose, state.link_position, state.link_quaternion)
+            limits = np.asarray(self.cfg["ee_position_limits"])
+            mixed[:3] = np.clip(mixed[:3], limits[:, 0], limits[:, 1])
+            self.command[3:] = mixed
+        else:
+            self.command[3:] = self._require_reachable(pose, state)
+        self.position_error = float(np.linalg.norm(state.ee_position - goal[0]))
+        self.yaw_error = float(np.linalg.norm((rotation(state.ee_quaternion).inv() * rotation(goal[1])).as_rotvec()))
+        good = (
+            u >= 1.0
+            and self.position_error
+            < self.manip["grasp_tolerance_m" if self.step.value in ("grasp", "door_grasp") else "position_tolerance_m"]
+            and self.yaw_error < self.manip["orientation_tolerance_rad"]
+            and np.linalg.norm(state.linear_velocity[:2]) < self.nav["settle_speed_m_s"]
+        )
+        if self.step.value == "door_turn":
+            # The hand rotation must move the actual simulated handle.
+            good = (
+                u >= 1.0
+                and self.position_error < 0.055
+                and self.yaw_error < self.manip["orientation_tolerance_rad"]
+                and state.handle_angle >= 0.30
+                and all(state.handle_contacts)
+                and np.linalg.norm(state.linear_velocity[:2]) < self.nav["settle_speed_m_s"]
+            )
+        elif self.step.value == "door_grasp":
+            # A finger touching the lever is the approach endpoint; closing
+            # the gripper must still establish two-sided physical contact.
+            good = (
+                u >= 1.0
+                and any(state.handle_contacts)
+                and self.position_error < 0.06
+                and self.yaw_error < self.manip["orientation_tolerance_rad"]
+            )
+        self.stable = self.stable + dt if good else 0.0
+        if self.stable >= self.manip["settle_s"]:
+            self._finish()
+
     def tick(self, state, dt):
         if not self.active:
             return self.command
@@ -349,39 +428,12 @@ class TaskPlanner:
             if kind == "nav":
                 self._navigate(state, dt)
             elif kind == "ee":
-                self.command[:3] = 0.0
-                u = min(1.0, self.elapsed / self.manip["trajectory_s"])
-                smooth = u**3 * (10.0 - 15.0 * u + 6.0 * u * u)
-                start, goal = self._start_pose, self._goal_pose
-                # Close the physical EE loop around the policy's steady-state bias.
-                # This changes only its Cartesian command, never joint actions or physics.
-                if u >= 1.0:
-                    self.ee_bias = np.clip(
-                        self.ee_bias + (goal[0] - state.ee_position) * self.manip["feedback_gain_s_inv"] * dt,
-                        -self.manip["max_feedback_bias_m"],
-                        self.manip["max_feedback_bias_m"],
-                    )
-                pose = (start[0] + (goal[0] - start[0]) * smooth, blend_quaternion(start[1], goal[1], smooth))
-                pose = (pose[0] + self.ee_bias, pose[1])
-                self.command[3:] = self._require_reachable(pose, state)
-                self.position_error = float(np.linalg.norm(state.ee_position - goal[0]))
-                self.yaw_error = float(
-                    np.linalg.norm((rotation(state.ee_quaternion).inv() * rotation(goal[1])).as_rotvec())
-                )
-                good = (
-                    u >= 1.0
-                    and self.position_error
-                    < self.manip["grasp_tolerance_m" if self.step.value == "grasp" else "position_tolerance_m"]
-                    and self.yaw_error < self.manip["orientation_tolerance_rad"]
-                    and np.linalg.norm(state.linear_velocity[:2]) < self.nav["settle_speed_m_s"]
-                )
-                self.stable = self.stable + dt if good else 0.0
-                if self.stable >= self.manip["settle_s"]:
-                    self._finish()
+                self._tick_ee(state, dt)
             elif kind == "grip":
                 self.command[:3] = 0.0
-                if self.step.value == "close":
-                    self.stable = self.stable + dt if all(state.contacts) else 0.0
+                if self.step.value in ("close", "door_close"):
+                    contacts = state.handle_contacts if self.step.value == "door_close" else state.contacts
+                    self.stable = self.stable + dt if all(contacts) else 0.0
                     if self.stable > 0.25:
                         self._finish()
                 elif self.elapsed > 2.0:
@@ -413,7 +465,11 @@ class TaskPlanner:
                     self.cfg["door"]["opening_angle_rad"] - self.door_start
                 )
                 angle = max(nominal, state.door_angle - 0.10)
-                q = quaternion(Rotation.from_euler("z", angle) * rotation(self.door_orientation))
+                q = quaternion(
+                    Rotation.from_euler("z", angle)
+                    * rotation(self.door_orientation)
+                    * Rotation.from_euler("x", np.pi / 4)
+                )
                 tcp = self._handle_position(angle)
                 ee_goal = tcp - rotation(q).apply(self.cfg["tcp_in_ee_m"])
                 self.ee_bias = np.clip(
@@ -429,9 +485,9 @@ class TaskPlanner:
                 dock -= self.cfg["door"]["dock_lateral_m"] * np.array([-np.sin(heading), np.cos(heading)])
                 delta = rotation(state.base_quaternion).inv().apply(np.r_[dock - state.base_position[:2], 0.0])
                 self.command[:3] = np.clip(
-                    [delta[0], delta[1], wrap(heading - yaw(state.base_quaternion))],
-                    -np.array(self.cfg["velocity_limits"]),
-                    self.cfg["velocity_limits"],
+                    [0.32 + delta[0], -0.12 + delta[1], -0.18 + wrap(heading - yaw(state.base_quaternion))],
+                    [-0.4, -0.3, -0.4],
+                    [0.45, 0.15, 0.3],
                 )
                 for i in (0, 1):
                     if abs(delta[i]) > self.manip["docking_tolerance_m"]:
@@ -447,8 +503,20 @@ class TaskPlanner:
                 # The base catches up while the EE reference stays inside trained position bounds.
                 mixed[:3] = np.clip(mixed[:3], limits[:, 0], limits[:, 1])
                 self.command[3:] = mixed
-                if self.door_progress >= 1.0 and state.door_angle <= self.cfg["door"]["minimum_open_angle_rad"]:
+                if state.door_angle <= -0.80 and state.base_position[0] > self.cfg["door"]["hinge"][0] + 0.20:
                     self.command[:3] = 0.0
+                    self._finish()
+            elif kind == "door_home":
+                self.command[:3] = 0.0
+                target = nominal_pose(self.cfg["home_pose"], self.cfg["mount_z_offset"])
+                self.command[3:] = target
+                actual = world_to_mixed(
+                    state.ee_position, state.ee_quaternion, state.link_position, state.link_quaternion
+                )
+                pos_error = np.linalg.norm(actual[:3] - target[:3])
+                rot_error = np.linalg.norm((rotation(actual[3:]).inv() * rotation(target[3:])).as_rotvec())
+                self.stable = self.stable + dt if pos_error < 0.04 and rot_error < 0.35 else 0.0
+                if self.stable >= self.manip["settle_s"]:
                     self._finish()
         except (ValueError, np.linalg.LinAlgError) as exc:
             self.stop(self.command, str(exc), failed=True)

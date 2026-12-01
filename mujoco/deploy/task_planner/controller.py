@@ -42,6 +42,9 @@ class RobotState:
     object_supported: bool
     foot_contacts: tuple[bool, bool, bool, bool]  # FL, FR, RL, RR
     foot_clearance: np.ndarray  # sphere bottom above the flat floor, metres
+    handle_position: np.ndarray
+    handle_angle: float
+    handle_contacts: tuple[bool, bool]
 
 
 class PolicyController:
@@ -68,6 +71,9 @@ class PolicyController:
         self.finger_geoms = [model.geom(f"finger{i}_mesh").id for i in (1, 2)]
         self.feet = [model.geom(leg).id for leg in ("FL", "FR", "RL", "RR")]
         self.door_q = int(model.jnt_qposadr[model.joint("door_hinge").id])
+        self.handle_q = int(model.jnt_qposadr[model.joint("door_handle_hinge").id])
+        self.handle_geom = model.geom("door_handle_front").id
+        self.latch = model.equality("door_latch").id
         free = model.joint(int(model.body_jntadr[self.base])).id
         if model.jnt_type[free] != mujoco.mjtJoint.mjJNT_FREE:
             raise ValueError("base_link must have a free joint")
@@ -113,7 +119,7 @@ class PolicyController:
         mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, self.base, velocity, 0)
         ov = np.zeros(6)
         mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, self.obj, ov, 0)
-        contacts, supported, foot_contacts = [False, False], False, [False] * 4
+        contacts, supported, foot_contacts, handle_contacts = [False, False], False, [False] * 4, [False, False]
         supports = {m.geom("floor").id, m.geom("pick_support").id, m.geom("place_support").id}
         for c in d.contact:
             pair = {int(c.geom1), int(c.geom2)}
@@ -124,6 +130,9 @@ class PolicyController:
                 for i, geom in enumerate(self.finger_geoms):
                     contacts[i] |= geom in pair
                 supported |= bool(pair & supports)
+            if self.handle_geom in pair:
+                for i, geom in enumerate(self.finger_geoms):
+                    handle_contacts[i] |= geom in pair and c.dist <= 0.002
         self.last_contacts = tuple(contacts)
         return RobotState(
             d.xpos[self.base].copy(),
@@ -143,6 +152,9 @@ class PolicyController:
             supported,
             tuple(foot_contacts),
             d.geom_xpos[self.feet, 2] - m.geom_size[self.feet, 0],
+            d.geom_xpos[self.handle_geom].copy(),
+            float(d.qpos[self.handle_q]),
+            tuple(handle_contacts),
         )
 
     def set_gripper(self, request):

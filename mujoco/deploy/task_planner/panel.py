@@ -19,7 +19,7 @@ from tkinter import ttk
 
 import numpy as np
 
-from .geometry import nominal_pose, yaw
+from .geometry import nominal_pose, rotation, world_to_mixed, yaw
 
 BG, CARD, INK, MUTED = "#0b1220", "#141f30", "#e8eef5", "#91a3b9"
 ACCENT, BORDER, RED, GOLD = "#54dfc3", "#25354b", "#fa7a87", "#e7bd73"
@@ -28,7 +28,7 @@ ACCENT, BORDER, RED, GOLD = "#54dfc3", "#25354b", "#fa7a87", "#e7bd73"
 class RoundedCard(tk.Frame):
     """A resizable rounded panel whose children use ordinary Tk geometry managers."""
 
-    def __init__(self, parent, *, padx=20, pady=16):
+    def __init__(self, parent, *, padx=16, pady=7):
         super().__init__(parent, bg=parent.cget("bg"), highlightthickness=0)
         self.canvas = tk.Canvas(self, bg=parent.cget("bg"), highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
@@ -110,6 +110,9 @@ class MissionPanel:
         self.speed_values = [tk.StringVar(value=str(v)) for v in cfg["navigation"]["speed_profiles"]["flat"]]
         self.manual_widgets, self.gripper_buttons = [], []
         self.velocity_status = tk.StringVar(value="Command 0.00 / 0.00 / 0.00")
+        self.ee_position_status = tk.StringVar(value="EE position: waiting")
+        self.ee_rotation_status = tk.StringVar(value="EE orientation: waiting")
+        self.velocity_error_status = tk.StringVar(value="Base velocity: waiting")
         self._manual_pose = nominal_pose(cfg["home_pose"], cfg["mount_z_offset"])
         self.selected = tk.StringVar(value="flat")
         self.spawn = tk.StringVar(value=cfg["spawn"])
@@ -358,7 +361,7 @@ class MissionPanel:
             )
         ):
             row = tk.Frame(controls, bg=CARD)
-            row.pack(fill="x", pady=1)
+            row.pack(fill="x", pady=0)
             self._label(row, label, color=MUTED, size=9, width=15, anchor="w").pack(side="left")
             scale = tk.Scale(
                 row,
@@ -385,19 +388,21 @@ class MissionPanel:
             self._label(row, textvariable=self.values[i], color=INK, size=9, width=6, anchor="e").pack(side="left")
             self._label(row, unit, color=MUTED, size=8, width=5).pack(side="left")
         fingers = tk.Frame(controls, bg=CARD)
-        fingers.pack(fill="x", pady=(10, 0))
+        fingers.pack(fill="x", pady=(3, 0))
         for label, value in (("Open fingers", "open"), ("Close", "close"), ("Hold", "hold")):
             button = self._button(fingers, label, lambda v=value: self.requests.append(("gripper", v)))
             button.pack(side="left", padx=(0, 5))
             self.gripper_buttons.append(button)
         self._build_speed_profiles(right)
         status = self._card(right, "LIVE STATUS")
-        status.pack(fill="both", expand=True, pady=(14, 0))
-        self._label(status, textvariable=self.status, color=ACCENT, size=13, bold=True).pack(anchor="w", pady=(12, 3))
+        status.pack(fill="both", expand=True, pady=(8, 0))
+        self._label(status, textvariable=self.status, color=ACCENT, size=12, bold=True).pack(anchor="w", pady=(3, 1))
         self._label(status, textvariable=self.detail, color=MUTED, size=9, wraplength=360, justify="left").pack(
-            anchor="w", pady=(0, 12)
+            anchor="w", pady=(0, 3)
         )
-        self._label(status, textvariable=self.velocity_status, color=INK, size=9).pack(anchor="w", pady=(0, 10))
+        self._label(status, textvariable=self.velocity_status, color=INK, size=9).pack(anchor="w", pady=(0, 3))
+        for variable in (self.ee_position_status, self.ee_rotation_status, self.velocity_error_status):
+            self._label(status, textvariable=variable, color=MUTED, size=9, anchor="w").pack(fill="x")
         self.progress = ttk.Progressbar(status, style="Mission.Horizontal.TProgressbar", maximum=1.0)
         self.progress.pack(fill="x")
         self.event_log = tk.Text(
@@ -411,7 +416,7 @@ class MissionPanel:
             wrap="word",
             state="disabled",
         )
-        self.event_log.pack(fill="both", expand=True, pady=(10, 0))
+        self.event_log.pack(fill="both", expand=True, pady=(3, 0))
         footer = tk.Frame(self.root, bg=BG, padx=25, pady=15)
         footer.pack(side="bottom", fill="x", before=main)
         self._label(footer, "SCENE RESET", color=MUTED, size=9).pack(side="left", padx=(0, 12))
@@ -548,6 +553,27 @@ class MissionPanel:
         self.velocity_status.set(
             f"Command: {command[0]:+.2f} / {command[1]:+.2f} / {command[2]:+.2f}"
             f"   |   actual speed: {np.linalg.norm(state.linear_velocity[:2]):.2f} m/s"
+        )
+        actual = world_to_mixed(state.ee_position, state.ee_quaternion, state.link_position, state.link_quaternion)
+
+        def fmt(values):
+            return " / ".join(f"{v:+.2f}" for v in values)
+
+        target_rpy = rotation(command[6:10]).as_euler("xyz", degrees=True)
+        actual_rpy = rotation(actual[3:]).as_euler("xyz", degrees=True)
+        delta_rpy = (target_rpy - actual_rpy + 180.0) % 360.0 - 180.0
+        body_rot = rotation(state.base_quaternion)
+        actual_vel = np.r_[
+            body_rot.inv().apply(state.linear_velocity)[:2], body_rot.inv().apply(state.angular_velocity)[2]
+        ]
+        self.ee_position_status.set(
+            f"EE XYZ  cmd {fmt(command[3:6])}  actual {fmt(actual[:3])}  err {fmt(command[3:6] - actual[:3])} m"
+        )
+        self.ee_rotation_status.set(
+            f"EE RPY  cmd {fmt(target_rpy)}  actual {fmt(actual_rpy)}  err {fmt(delta_rpy)} deg"
+        )
+        self.velocity_error_status.set(
+            f"Base Vx/Vy/Yaw  cmd {fmt(command[:3])}  actual {fmt(actual_vel)}  err {fmt(command[:3] - actual_vel)}"
         )
         self.status.set(planner.phase if ready else "STABILIZING")
         self.detail.set(planner.message if ready else "Preparing WBC policy; controls become active shortly")

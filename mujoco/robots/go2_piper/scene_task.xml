@@ -26,4 +26,8 @@
       <geom type="sphere" size="0.018" rgba="0.2 0.95 0.75 0.65" contype="0" conaffinity="0"/>
     </body>
   </worldbody>
+  <!-- Closed latch, released by turning the handle; remains released until reset. -->
+  <equality>
+    <joint name="door_latch" joint1="door_hinge" polycoef="0 0 0 0 0"/>
+  </equality>
 </mujoco>
