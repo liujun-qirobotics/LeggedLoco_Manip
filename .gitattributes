@@ -13,3 +13,14 @@
 *.hdf5 filter=lfs diff=lfs merge=lfs -text
 
 *.bat text eol=crlf
+
+# Upstream committed these existing asset directories as ordinary Git blobs.
+# Keep that storage contract; broad LFS filters otherwise report unchanged
+# legacy files as modified. New artifacts elsewhere retain the LFS rules above.
+source/LeggedManip_Lab/LeggedManip_Lab/assets/** -filter !diff !merge
+mujoco/robots/**/assets/** -filter !diff !merge
+docs/videos/** -filter !diff !merge
+mujoco/deploy/policy/** -filter !diff !merge
+
+# The trained Go2-Piper deployment model is explicitly managed by LFS.
+mujoco/deploy/policy/go2_piper/wbc/policy.pt filter=lfs diff=lfs merge=lfs -text

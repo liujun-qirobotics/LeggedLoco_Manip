@@ -101,3 +101,9 @@ python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper.py config_wbc.yaml
 规划器使用 MuJoCo 世界位姿真值，固定路线不包含 SLAM 或自动避障。从当前位置到路线入口必须可直达。碎石为固定地形；当前策略训练地形是平面，地形迁移能力取决于该策略。默认模型来自当前部署目录，不会修改或重训策略。
 
 开发回归检查可运行 `python scripts/check_scene_planner.py`，覆盖混合坐标、动态物体与机器人索引隔离、停止接管及抓取成功条件。
+
+## 仓库存储
+
+官方历史和现有资产保持普通 Git 存储；`.gitattributes` 对这些原有目录关闭 LFS 过滤，避免内容不变的资产被误报为修改。本次训练的 `mujoco/deploy/policy/go2_piper/wbc/policy.pt` 单独使用 LFS，Git 提交保存指针，真实模型随 LFS 上传并在正常 checkout 时下载。新增大资产可按具体路径配置 LFS，再提交规则和文件。
+
+普通 Git 资产本身已经随 clone 下载到工作目录；`.git/objects` 是其版本数据库，`.git/lfs/objects` 是 LFS 缓存。两者都由 Git 管理，不作为运行时资产路径。训练日志和 checkpoint 保持忽略，当前部署模型、环境加载脚本和依赖约束随仓库保存。
