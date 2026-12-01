@@ -12,7 +12,7 @@ startup_s: 3.0
 home_pose: [0.5, 0.0, 0.4]
 mount_z_offset: 0.45  # Match the original KeyboardController, independent of body motion.
 manual_velocity_limits: [0.40, 0.25, 0.40]
-velocity_limits: [0.45, 0.25, 0.50]
+velocity_limits: [1.0, 0.6, 1.0]  # Policy training limits: vx, vy, yaw.
 acceleration_limits: [0.45, 0.45, 0.70]
 ee_position_limits: [[0.40, 0.75], [-0.35, 0.35], [0.10, 0.80]]
 ee_speed_m_s: 0.10

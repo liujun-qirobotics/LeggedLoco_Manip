@@ -266,12 +266,13 @@ class TaskPlanner:
         # Once inside the goal, let the policy decelerate without repeatedly restarting
         # its gait on millimetre-scale crossings of the arrival boundary.
         arrival_tolerance = tolerance + (min(0.05, tolerance * 0.3) if self._settling else 0.0)
+        if not point.get("stop", True) and distance < arrival_tolerance:
+            # Preserve the current command while switching to the next waypoint.
+            self._finish()
+            return
         if distance < arrival_tolerance and abs(self.yaw_error) < self.nav["yaw_tolerance_rad"]:
             self._settling = True
             self.command[:3] = 0.0
-            if not point.get("stop", True):
-                self._finish()
-                return
             settled = (
                 np.linalg.norm(state.linear_velocity[:2]) < self.nav["settle_speed_m_s"]
                 and np.linalg.norm(state.angular_velocity) < self.nav["settle_yaw_rate_rad_s"]
@@ -282,6 +283,13 @@ class TaskPlanner:
         else:
             self._settling = False
             self.stable = 0.0
+            # For a pass-through point, steer toward the next point as well, so
+            # proportional speed does not collapse before the waypoint boundary.
+            if not point.get("stop", True) and self.pending and self.pending[0].kind == "nav":
+                following = self.pending[0].value
+                next_error = np.array([following["x"], following["y"]]) - state.base_position[:2]
+                if np.dot(error, next_error) > 0:
+                    error = next_error
             c, s = np.cos(heading), np.sin(heading)
             ex, ey = np.array([[c, s], [-s, c]]) @ error
             direction = max(0.0, np.cos(min(abs(ye), np.pi / 2)))

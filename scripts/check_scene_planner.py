@@ -164,13 +164,14 @@ class ScenePlannerChecks(unittest.TestCase):
 
     def test_terrain_caps_override_minimum_moving_command(self):
         session = DeploymentSession(build_parser().parse_args(["--headless"]))
+        ramp_before = session.cfg["navigation"]["speed_profiles"]["ramp"].copy()
         session.apply_speed_profile("flat", [0.17, 0.08, 0.10])
         session.planner.start("flat", session.controller.state(), session.controller.command)
         command = session.planner.tick(session.controller.state(), 0.02)
         self.assertLessEqual(abs(command[0]), 0.17)
         self.assertLessEqual(abs(command[1]), 0.08)
         self.assertLessEqual(abs(command[2]), 0.10)
-        np.testing.assert_allclose(session.cfg["navigation"]["speed_profiles"]["ramp"], [0.3, 0.15, 0.3])
+        np.testing.assert_allclose(session.cfg["navigation"]["speed_profiles"]["ramp"], ramp_before)
         with self.assertRaises(ValueError):
             session.apply_speed_profile("ramp", [2.0, 0.1, 0.2])
 

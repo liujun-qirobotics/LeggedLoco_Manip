@@ -9,6 +9,7 @@ import math
 import os
 import shutil
 import subprocess
+import threading
 import tkinter as tk
 from collections import deque
 from contextlib import suppress
@@ -43,6 +44,11 @@ class MissionPanel:
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.alive, self.keys, self.automatic = True, set(), False
+        self._physical_keys = set()
+        self._key_lock = threading.Lock()
+        self._focused_window = None
+        self._display = None
+        self._listener = None
         self.font_family = "Times New Roman"
         for name in tkfont.names(self.root):
             tkfont.nametofont(name, self.root).configure(family=self.font_family)
@@ -66,6 +72,55 @@ class MissionPanel:
         self.root.bind_all("<KeyPress>", self._press, add="+")
         self.root.bind_all("<KeyRelease>", self._release, add="+")
         self.root.bind("<FocusOut>", lambda _: self.root.after_idle(self._focus_check))
+        self._start_keyboard_listener()
+
+    def _start_keyboard_listener(self):
+        """Capture presses in either our panel or MuJoCo viewer; ignore other apps."""
+        try:
+            from pynput import keyboard
+            from Xlib import display
+
+            self._display = display.Display()
+
+            def on_press(key):
+                char = getattr(key, "char", None)
+                if char and char.lower() in "wasdqe":
+                    with self._key_lock:
+                        self._physical_keys.add(char.lower())
+
+            def on_release(key):
+                char = getattr(key, "char", None)
+                if char:
+                    with self._key_lock:
+                        self._physical_keys.discard(char.lower())
+
+            self._listener = keyboard.Listener(on_press=on_press, on_release=on_release)
+            self._listener.start()
+        except Exception as exc:
+            self._display = None
+            self.detail.set(f"Keyboard listener unavailable: {exc}; focus the panel")
+
+    def _viewer_keys(self):
+        if getattr(self, "_display", None) is None:
+            return set()
+        try:
+            window = self._display.get_input_focus().focus
+            while hasattr(window, "id") and window.id:
+                title = window.get_wm_name() or ""
+                if "MuJoCo" in title or "LeggedLoco" in title or "Mission Control" in title:
+                    break
+                parent = window.query_tree().parent
+                if parent.id == window.id:
+                    break
+                window = parent
+            active = "MuJoCo" in title
+            # Panel widgets handle their own keys and text-entry focus.
+            if not active:
+                return set()
+            with self._key_lock:
+                return set(self._physical_keys)
+        except Exception:
+            return set()
 
     def _style(self):
         style = ttk.Style(self.root)
@@ -231,7 +286,7 @@ class MissionPanel:
         self.mission_button = self._button(row, "Mission · beta", lambda: self.requests.append(("task", "mission")))
         self.mission_button.pack(side="left", padx=8)
         self._button(row, "Stop / take over", self.stop, danger=True).pack(side="right")
-        controls = self._card(right, "MANUAL CONTROL", "Hold W/S · A/D · Q/E   /   release to stop   /   Space = stop")
+        controls = self._card(right, "MANUAL CONTROL", "Focus panel or MuJoCo; hold W/S · A/D · Q/E, release to stop")
         controls.pack(fill="x")
         for i, (label, low, high, unit) in enumerate(
             (
@@ -387,11 +442,15 @@ class MissionPanel:
     def close(self):
         self.alive = False
         self.keys.clear()
+        if self._listener:
+            self._listener.stop()
+        if self._display:
+            self._display.close()
         self.root.destroy()
 
     def manual_command(self, state):
         velocity = np.array([v.get() for v in self.values[:3]])
-        keys = self.keys
+        keys = self.keys | self._viewer_keys()
         caps = np.asarray(self.cfg["manual_velocity_limits"])
         if keys:
             velocity = caps * np.array(
