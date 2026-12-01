@@ -1,0 +1,394 @@
+# Copyright (c) 2026, liujun-qirobotics.
+# SPDX-License-Identifier: Apache-2.0
+
+"""A dependency-free Tk mission workbench; UI actions are queued, never applied to physics."""
+
+from __future__ import annotations
+
+import math
+import tkinter as tk
+from collections import deque
+from tkinter import ttk
+
+import numpy as np
+
+from .geometry import nominal_pose, yaw
+
+BG, CARD, INK, MUTED = "#0b1220", "#141f30", "#e8eef5", "#91a3b9"
+ACCENT, BORDER, RED, GOLD = "#54dfc3", "#25354b", "#fa7a87", "#e7bd73"
+
+
+class MissionPanel:
+    def __init__(self, cfg):
+        self.cfg, self.requests = cfg, deque()
+        self.root = tk.Tk(className="LeggedLocoManip")
+        self.root.title("LeggedLoco / Manip  ·  Mission Control")
+        self.root.geometry("1320x960")
+        self.root.minsize(1120, 900)
+        self.root.configure(bg=BG)
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.alive, self.keys, self.automatic = True, set(), False
+        self.selected = tk.StringVar(value="flat")
+        self.spawn = tk.StringVar(value=cfg["spawn"])
+        self.values = [tk.DoubleVar(value=float(v)) for v in [0.0, 0.0, 0.0, *cfg["home_pose"], 0.0, 0.0, 0.0]]
+        self.status = tk.StringVar(value="STABILIZING")
+        self.detail = tk.StringVar(value="Preparing policy and scene")
+        self.readouts = {}
+        self._last_event = None
+        self._style()
+        self._build()
+        self.root.bind_all("<KeyPress>", self._press, add="+")
+        self.root.bind_all("<KeyRelease>", self._release, add="+")
+        self.root.bind("<FocusOut>", lambda _: self.root.after_idle(self._focus_check))
+
+    def _style(self):
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        style.configure(
+            "TCombobox",
+            fieldbackground=CARD,
+            background=BORDER,
+            foreground=INK,
+            arrowcolor=ACCENT,
+            bordercolor=BORDER,
+            padding=7,
+        )
+        style.map("TCombobox", fieldbackground=[("readonly", CARD)], foreground=[("readonly", INK)])
+        style.configure(
+            "Mission.Horizontal.TProgressbar",
+            background=ACCENT,
+            troughcolor=BORDER,
+            borderwidth=0,
+            lightcolor=ACCENT,
+            darkcolor=ACCENT,
+        )
+        self.root.option_add("*TCombobox*Listbox.background", CARD)
+        self.root.option_add("*TCombobox*Listbox.foreground", INK)
+
+    def _label(self, parent, text="", *, color=INK, size=11, bold=False, **kw):
+        return tk.Label(
+            parent,
+            text=text,
+            fg=color,
+            bg=parent.cget("bg"),
+            font=("DejaVu Sans", size, "bold" if bold else "normal"),
+            **kw,
+        )
+
+    def _button(self, parent, text, command, *, primary=False, danger=False):
+        bg = ACCENT if primary else ("#412334" if danger else BORDER)
+        return tk.Button(
+            parent,
+            text=text,
+            command=command,
+            bg=bg,
+            fg=BG if primary else (RED if danger else INK),
+            activebackground="#73edd4" if primary else "#344963",
+            activeforeground=BG if primary else INK,
+            relief="flat",
+            bd=0,
+            cursor="hand2",
+            padx=14,
+            pady=10,
+            font=("DejaVu Sans", 10, "bold"),
+            highlightthickness=0,
+        )
+
+    def _card(self, parent, title, subtitle=""):
+        frame = tk.Frame(parent, bg=CARD, padx=20, pady=16, highlightbackground=BORDER, highlightthickness=1)
+        self._label(frame, title, size=12, bold=True).pack(anchor="w")
+        if subtitle:
+            self._label(frame, subtitle, color=MUTED, size=9).pack(anchor="w", pady=(5, 12))
+        return frame
+
+    def _build(self):
+        top = tk.Frame(self.root, bg=BG, padx=25, pady=18)
+        top.pack(fill="x")
+        self._label(top, "L / M", color=ACCENT, size=24, bold=True).pack(side="left", padx=(0, 15))
+        branding = tk.Frame(top, bg=BG)
+        branding.pack(side="left")
+        self._label(branding, "MISSION CONTROL", size=17, bold=True).pack(anchor="w")
+        self._label(branding, "GO2 + PIPER    /    MULTITASK ROOM", color=MUTED, size=9).pack(anchor="w", pady=(4, 0))
+        self._label(top, "WBC  ·  50 Hz", color=ACCENT, size=10, bold=True).pack(side="right")
+        strip = tk.Frame(self.root, bg=BG, padx=25)
+        strip.pack(fill="x", pady=(0, 16))
+        for title in ("BASE / WORLD", "END EFFECTOR / WORLD", "OBJECT / CONTACT", "MISSION / TIME"):
+            box = tk.Frame(strip, bg=CARD, padx=14, pady=12, highlightthickness=1, highlightbackground=BORDER)
+            box.pack(side="left", expand=True, fill="both", padx=(0, 8))
+            self._label(box, title, color=MUTED, size=8, bold=True).pack(anchor="w")
+            v = tk.StringVar(value="—")
+            self._label(box, textvariable=v, size=11, bold=True).pack(anchor="w", pady=(8, 0))
+            self.readouts[title] = v
+        main = tk.Frame(self.root, bg=BG, padx=25)
+        main.pack(fill="both", expand=True)
+        main.columnconfigure(0, weight=3)
+        main.columnconfigure(1, weight=2, minsize=405)
+        main.rowconfigure(0, weight=1)
+        left, right = tk.Frame(main, bg=BG), tk.Frame(main, bg=BG)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 16))
+        right.grid(row=0, column=1, sticky="nsew")
+        map_card = self._card(left, "THE ROOM", "World view  /  click a route to inspect its waypoints")
+        map_card.pack(fill="both", expand=True)
+        self.map = tk.Canvas(map_card, bg="#101a29", highlightthickness=0, height=265)
+        self.map.pack(fill="both", expand=True)
+        self._label(
+            map_card, "TEAL  route      WHITE  robot      GOLD  object      GREY  terrain", color=MUTED, size=8
+        ).pack(anchor="w", pady=(8, 0))
+        task_card = self._card(left, "TASK LIBRARY", "Routes  /  object handling  /  door interaction")
+        task_card.pack(fill="x", pady=(14, 0))
+        routes = tk.Frame(task_card, bg=CARD)
+        routes.pack(fill="x")
+        for i, (label, value) in enumerate(
+            (
+                ("01  Flat", "flat"),
+                ("02  Ramp", "ramp"),
+                ("03  Gravel", "gravel"),
+                ("Approach", "approach"),
+                ("Pregrasp", "pregrasp"),
+                ("Pick + lift", "pick"),
+                ("Door · beta", "door"),
+                ("Place", "place"),
+                ("Transfer", "transfer"),
+            )
+        ):
+            b = tk.Radiobutton(
+                routes,
+                text=label,
+                value=value,
+                variable=self.selected,
+                indicatoron=False,
+                selectcolor="#265448",
+                bg=BORDER,
+                fg=INK,
+                activebackground="#315c53",
+                activeforeground=INK,
+                font=("DejaVu Sans", 9),
+                relief="flat",
+                bd=0,
+                padx=8,
+                pady=9,
+                cursor="hand2",
+            )
+            b.grid(row=i // 3, column=i % 3, sticky="ew", padx=3, pady=3)
+        for i in range(3):
+            routes.columnconfigure(i, weight=1)
+        row = tk.Frame(task_card, bg=CARD)
+        row.pack(fill="x", pady=(12, 0))
+        self._button(
+            row, "Run selected  →", lambda: self.requests.append(("task", self.selected.get())), primary=True
+        ).pack(side="left")
+        self._button(row, "Mission · beta", lambda: self.requests.append(("task", "mission"))).pack(side="left", padx=8)
+        self._button(row, "Stop / take over", self.stop, danger=True).pack(side="right")
+        controls = self._card(right, "MANUAL CONTROL", "Hold W/S · A/D · Q/E   /   release to stop   /   Space = stop")
+        controls.pack(fill="x")
+        for i, (label, low, high, unit) in enumerate(
+            (
+                ("Forward", -self.cfg["velocity_limits"][0], self.cfg["velocity_limits"][0], "m/s"),
+                ("Lateral", -self.cfg["velocity_limits"][1], self.cfg["velocity_limits"][1], "m/s"),
+                ("Turn", -self.cfg["velocity_limits"][2], self.cfg["velocity_limits"][2], "rad/s"),
+                ("EE X · link0", 0.40, 0.75, "m"),
+                ("EE Y · link0", -0.35, 0.35, "m"),
+                ("EE Z · world", 0.10, 0.80, "m"),
+                ("Roll offset", -30.0, 30.0, "deg"),
+                ("Pitch offset", -40.0, 40.0, "deg"),
+                ("Yaw offset", -30.0, 30.0, "deg"),
+            )
+        ):
+            row = tk.Frame(controls, bg=CARD)
+            row.pack(fill="x", pady=1)
+            self._label(row, label, color=MUTED, size=9, width=15, anchor="w").pack(side="left")
+            scale = tk.Scale(
+                row,
+                from_=low,
+                to=high,
+                variable=self.values[i],
+                orient="horizontal",
+                resolution=0.01 if i < 6 else 1.0,
+                showvalue=False,
+                width=8,
+                sliderlength=18,
+                bg=CARD,
+                fg=INK,
+                troughcolor=BORDER,
+                highlightthickness=0,
+                bd=0,
+                activebackground=ACCENT,
+                command=lambda _, idx=i: self._scale_change(idx),
+            )
+            scale.pack(side="left", fill="x", expand=True)
+            if i < 3:
+                scale.bind("<ButtonRelease-1>", lambda _, idx=i: self.values[idx].set(0.0))
+            self._label(row, textvariable=self.values[i], color=INK, size=9, width=6, anchor="e").pack(side="left")
+            self._label(row, unit, color=MUTED, size=8, width=5).pack(side="left")
+        fingers = tk.Frame(controls, bg=CARD)
+        fingers.pack(fill="x", pady=(10, 0))
+        for label, value in (("Open fingers", "open"), ("Close", "close"), ("Hold", "hold")):
+            self._button(fingers, label, lambda v=value: self.requests.append(("gripper", v))).pack(
+                side="left", padx=(0, 5)
+            )
+        status = self._card(right, "LIVE STATUS")
+        status.pack(fill="both", expand=True, pady=(14, 0))
+        self._label(status, textvariable=self.status, color=ACCENT, size=13, bold=True).pack(anchor="w", pady=(12, 3))
+        self._label(status, textvariable=self.detail, color=MUTED, size=9, wraplength=360, justify="left").pack(
+            anchor="w", pady=(0, 12)
+        )
+        self.progress = ttk.Progressbar(status, style="Mission.Horizontal.TProgressbar", maximum=1.0)
+        self.progress.pack(fill="x")
+        self.event_log = tk.Text(
+            status,
+            bg=CARD,
+            fg=MUTED,
+            height=3,
+            bd=0,
+            highlightthickness=0,
+            font=("DejaVu Sans Mono", 8),
+            wrap="word",
+            state="disabled",
+        )
+        self.event_log.pack(fill="both", expand=True, pady=(10, 0))
+        footer = tk.Frame(self.root, bg=BG, padx=25, pady=15)
+        footer.pack(side="bottom", fill="x", before=main)
+        self._label(footer, "SCENE RESET", color=MUTED, size=9).pack(side="left", padx=(0, 12))
+        ttk.Combobox(footer, textvariable=self.spawn, values=list(self.cfg["spawns"]), state="readonly", width=12).pack(
+            side="left"
+        )
+        self._button(footer, "Reset scene", lambda: self.requests.append(("reset", self.spawn.get()))).pack(
+            side="left", padx=10
+        )
+        self._label(footer, "Sim truth  /  pose feedback  /  independent fingers", color=MUTED, size=9).pack(
+            side="right"
+        )
+
+    def _scale_change(self, index):
+        if self.automatic and index >= 0:
+            return  # Values never reach the controller until explicit takeover.
+
+    def _press(self, event):
+        if event.keysym == "space" and not isinstance(event.widget, (tk.Entry, ttk.Combobox)):
+            self.stop()
+            return "break"
+        key = event.keysym.lower()
+        if not self.automatic and not isinstance(event.widget, (tk.Entry, ttk.Combobox)) and key in "wasdqe":
+            self.keys.add(key)
+            return "break"
+        return None
+
+    def _release(self, event):
+        self.keys.discard(event.keysym.lower())
+
+    def _focus_check(self):
+        if self.alive and self.root.focus_get() is None:
+            self.keys.clear()
+            for var in self.values[:3]:
+                var.set(0.0)
+
+    def stop(self):
+        self.keys.clear()
+        for var in self.values[:3]:
+            var.set(0.0)
+        self.requests.append(("stop", None))
+
+    def close(self):
+        self.alive = False
+        self.keys.clear()
+        self.root.destroy()
+
+    def manual_command(self, state):
+        velocity = np.array([v.get() for v in self.values[:3]])
+        keys = self.keys
+        if keys:
+            velocity = np.array(
+                [
+                    0.40 * (("w" in keys) - ("s" in keys)),
+                    0.25 * (("a" in keys) - ("d" in keys)),
+                    0.40 * (("q" in keys) - ("e" in keys)),
+                ]
+            )
+        xyz = np.array([v.get() for v in self.values[3:6]])
+        offsets = np.radians([v.get() for v in self.values[6:9]])
+        return np.r_[velocity, nominal_pose(xyz, state.link_position[2], offsets)]
+
+    def sync_manual(self, command, link_height):
+        from .geometry import rotation
+
+        for var, val in zip(self.values[:6], command[:6]):
+            var.set(round(float(val), 3))
+        nominal = rotation(nominal_pose(command[3:6], link_height)[3:]).as_euler("xyz")
+        actual = rotation(command[6:10]).as_euler("xyz")
+        for var, val in zip(self.values[6:], np.degrees(actual - nominal)):
+            var.set(round(float(val), 1))
+
+    def pump(self):
+        if self.alive:
+            try:
+                self.root.update_idletasks()
+                self.root.update()
+            except tk.TclError:
+                self.alive = False
+
+    def update(self, state, planner, sim_time, ready, command):
+        self.automatic = planner.active
+        self.status.set(planner.phase if ready else "STABILIZING")
+        self.detail.set(planner.message if ready else "Preparing WBC policy; controls become active shortly")
+        self.progress["value"] = planner.progress
+        x, y = state.base_position[:2]
+        self.readouts["BASE / WORLD"].set(f"{x:+.2f}, {y:+.2f} m  /  {math.degrees(yaw(state.base_quaternion)):+.0f}°")
+        p = state.ee_position
+        self.readouts["END EFFECTOR / WORLD"].set(f"{p[0]:+.2f}  {p[1]:+.2f}  {p[2]:.2f} m")
+        c = "".join("●" if v else "○" for v in state.contacts)
+        self.readouts["OBJECT / CONTACT"].set(
+            f"Z {state.object_position[2]:.3f} m   {c}" + ("  CARRY" if planner.carrying else "")
+        )
+        error = f"{planner.position_error:.3f} m" if planner.position_error is not None else "—"
+        self.readouts["MISSION / TIME"].set(f"{sim_time:6.1f} s   /   error {error}")
+        if planner.events and planner.events[-1] != self._last_event:
+            self._last_event = planner.events[-1]
+            self.event_log.configure(state="normal")
+            self.event_log.insert("end", f"{sim_time:6.1f}  {self._last_event}\n")
+            self.event_log.see("end")
+            self.event_log.configure(state="disabled")
+        self._draw_map(state)
+
+    def _draw_map(self, state):
+        canvas = self.map
+        w, h = max(canvas.winfo_width(), 400), max(canvas.winfo_height(), 200)
+        canvas.delete("all")
+        scale = min((w - 35) / 15.0, (h - 30) / 10.0)
+        ox, oy = (w - 15 * scale) / 2, (h - 10 * scale) / 2
+
+        def point(x, y):
+            return ox + (x + 2) * scale, oy + (5 - y) * scale
+
+        def box(x1, y1, x2, y2, color, outline=BORDER):
+            canvas.create_rectangle(*point(x1, y1), *point(x2, y2), fill=color, outline=outline)
+
+        box(-2, -5, 13, 5, "#101a29")
+        for x in range(-1, 13):
+            canvas.create_line(*point(x, -5), *point(x, 5), fill="#1a283b")
+        for y in range(-4, 5):
+            canvas.create_line(*point(-2, y), *point(13, y), fill="#1a283b")
+        box(1.5, -3.2, 5.5, -1.2, "#35404e")
+        box(10.4, -0.35, 12.4, 2.15, "#4b4437")
+        for x, y, label in ((3.5, -2.2, "RAMP"), (11.4, 0.9, "GRAVEL"), (11.4, 4.0, "PICK"), (0.0, 3.5, "PLACE")):
+            canvas.create_text(*point(x, y), text=label, fill=MUTED, font=("DejaVu Sans", 8))
+        hinge = np.array([8.8, -2.9])
+        a = state.door_angle
+        end = hinge + np.array([-1.4 * np.sin(a), 1.4 * np.cos(a)])
+        canvas.create_line(*point(*hinge), *point(*end), fill=GOLD, width=3)
+        route = self.cfg["routes"].get(self.selected.get(), [])
+        if route:
+            points = [point(p["x"], p["y"]) for p in route]
+            if len(points) > 1:
+                canvas.create_line(*[v for p in points for v in p], fill=ACCENT, width=2, dash=(4, 3))
+            for x, y in points:
+                canvas.create_oval(x - 3, y - 3, x + 3, y + 3, fill=ACCENT, outline="")
+        x, y = point(*state.object_position[:2])
+        canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill=GOLD, outline="")
+        x, y = point(*state.base_position[:2])
+        a = yaw(state.base_quaternion)
+        coords = []
+        for dx, dy in ((0.25, 0), (-0.18, 0.14), (-0.10, 0), (-0.18, -0.14)):
+            coords.extend(
+                (x + (np.cos(a) * dx - np.sin(a) * dy) * scale, y - (np.sin(a) * dx + np.cos(a) * dy) * scale)
+            )
+        canvas.create_polygon(coords, fill=INK, outline=ACCENT, width=2)

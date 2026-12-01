@@ -200,6 +200,12 @@ python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper.py config.yaml
 
 ---
 
+## Go2-Piper 多任务场景与面板
+
+本分支增加多任务房间、按名称映射的机器人状态与执行器、独立双指夹爪、世界位姿任务规划和新版桌面控制面板，使用现有 Go2-Piper WBC 策略。启动命令、功能范围和运行结果见 [运行指南](docs/GO2_PIPER_MISSION_CN.md)。
+
+---
+
 ## 文档
 
 - [环境参数、项目结构与关键文件说明](docs/ENV_DETAILS_CN.md)

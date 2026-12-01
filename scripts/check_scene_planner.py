@@ -1,0 +1,126 @@
+# Copyright (c) 2026, liujun-qirobotics.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Regression checks for coordinate conversion, named I/O, and physical task completion.
+
+Run from the repository root after sourcing activate_leggedmanip.sh.
+"""
+
+import sys
+import unittest
+from collections import deque
+from pathlib import Path
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+import mujoco
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mujoco/deploy"))
+
+from task_planner.controller import POLICY_JOINTS, PolicyController
+from task_planner.geometry import mixed_to_world, quaternion, rotation, world_to_mixed
+from task_planner.planner import Step, TaskPlanner
+from task_planner.runtime import CONFIG_DIR, DeploymentSession, build_parser, consume_panel_requests, load_configuration
+
+
+class ScenePlannerChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cfg, cls.policy_cfg, cls.xml, cls.policy = load_configuration(CONFIG_DIR / "config_scene.yaml")
+
+    def setUp(self):
+        self.model = mujoco.MjModel.from_xml_path(str(self.xml))
+        self.data = mujoco.MjData(self.model)
+        self.controller = PolicyController(self.model, self.data, self.policy, self.policy_cfg, self.cfg)
+        self.controller.initialize(self.cfg["spawns"]["start"])
+
+    def test_mixed_pose_round_trip_with_roll_pitch_and_yaw(self):
+        rng = np.random.default_rng(42)
+        for _ in range(40):
+            link = rng.normal(size=3)
+            link_q = quaternion(Rotation.from_euler("xyz", [*rng.uniform(-0.5, 0.5, 2), rng.uniform(-3.0, 3.0)]))
+            xyz = rng.normal(size=3)
+            q = quaternion(Rotation.random(random_state=rng))
+            command = world_to_mixed(xyz, q, link, link_q)
+            p2, q2 = mixed_to_world(command, link, link_q)
+            np.testing.assert_allclose(xyz, p2, atol=1e-10)
+            np.testing.assert_allclose(rotation(q).as_matrix(), rotation(q2).as_matrix(), atol=1e-10)
+
+    def test_dynamic_objects_do_not_change_policy_joint_io(self):
+        c, d, m = self.controller, self.data, self.model
+        before = d.qpos[c.qadr].copy()
+        oj = m.joint("pick_cylinder_free").id
+        d.qpos[m.jnt_qposadr[oj] : m.jnt_qposadr[oj] + 3] = [2.0, 3.0, 0.5]
+        d.qpos[c.door_q] = -0.8
+        mujoco.mj_forward(m, d)
+        np.testing.assert_array_equal(before, d.qpos[c.qadr])
+        self.assertEqual(len(c.qadr), 18)
+        self.assertEqual(m.nu, 20)
+        c.target = before + np.linspace(-0.02, 0.02, 18)
+        c.apply_torques(0.005)
+        expected = c.kp * (c.target - before)
+        np.testing.assert_allclose(d.ctrl[c.act], expected)
+        for joint, actuator in zip(POLICY_JOINTS, c.act):
+            self.assertEqual(m.joint(int(m.actuator_trnid[actuator, 0])).name, joint)
+        c.update(c.command.copy(), 0.02, 1.0)
+        self.assertEqual(sum(h.size for h in c.history), 210)
+        self.assertTrue(np.isfinite(c.action).all())
+
+    def test_stop_preserves_arm_reference_and_cancels_route(self):
+        c = self.controller
+        p = TaskPlanner(self.cfg)
+        p.start("flat", c.state(), c.command)
+        p.stop(c.command)
+        self.assertFalse(p.active)
+        np.testing.assert_array_equal(p.command[:3], [0.0, 0.0, 0.0])
+        np.testing.assert_array_equal(p.command[3:], c.command[3:])
+
+    def test_no_verified_grasp_without_contacts_and_lift(self):
+        p = TaskPlanner(self.cfg)
+        p.command = self.controller.command.copy()
+        p.step = Step("verify_lift", "Verify physical grasp")
+        p.total_steps = 1
+        state = self.controller.state()
+        p._grasp_height = state.object_position[2]
+        for _ in range(60):
+            p.tick(state, 0.02)
+        self.assertNotEqual(p.phase, "COMPLETE")
+        self.assertFalse(p.carrying)
+        with self.assertRaises(ValueError):
+            TaskPlanner(self.cfg).start("place", state, self.controller.command)
+
+    def test_invalid_command_does_not_reach_motors(self):
+        c = self.controller
+        target = c.target.copy()
+        with self.assertRaises(ValueError):
+            c.update(np.full(10, np.nan), 0.02, 1.0)
+        np.testing.assert_array_equal(target, c.target)
+
+    def test_panel_task_takeover_and_explicit_scene_reset(self):
+        session = DeploymentSession(build_parser().parse_args(["--headless"]))
+
+        class PanelStub:
+            requests = deque()
+            keys = set()
+
+            def sync_manual(self, command, height):
+                self.last_command = command.copy()
+
+        panel = PanelStub()
+        session.data.time = 5.0
+        panel.requests.append(("task", "flat"))
+        consume_panel_requests(panel, session)
+        self.assertTrue(session.planner.active)
+        panel.requests.append(("stop", None))
+        consume_panel_requests(panel, session)
+        self.assertFalse(session.planner.active)
+        panel.requests.append(("reset", "pick"))
+        consume_panel_requests(panel, session)
+        self.assertFalse(session.ready)
+        self.assertEqual(session.spawn, "pick")
+        np.testing.assert_allclose(session.controller.state().base_position, session.cfg["spawns"]["pick"][:3])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

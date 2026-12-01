@@ -1,0 +1,9 @@
+<mujocoinclude>
+  <worldbody>
+    <!-- Inner room bounds: x=-2..13, y=-5..5 m. Open roof. -->
+    <geom name="room_wall_west" type="box" pos="-2.05 0 1" size="0.05 5.1 1" rgba="0.72 0.71 0.67 1"/>
+    <geom name="room_wall_east" type="box" pos="13.05 0 1" size="0.05 5.1 1" rgba="0.72 0.71 0.67 1"/>
+    <geom name="room_wall_south" type="box" pos="5.5 -5.05 1" size="7.5 0.05 1" rgba="0.68 0.68 0.65 1"/>
+    <geom name="room_wall_north" type="box" pos="5.5 5.05 1" size="7.5 0.05 1" rgba="0.68 0.68 0.65 1"/>
+  </worldbody>
+</mujocoinclude>

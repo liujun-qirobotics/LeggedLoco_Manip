@@ -1,0 +1,102 @@
+# Copyright (c) 2026, liujun-qirobotics.
+# SPDX-License-Identifier: Apache-2.0
+
+# Joint arrays retain config_wbc.yaml's FL / FR / RL / RR / arm order.
+policy_config: config_wbc.yaml
+scene_path: "{CURRENT_ROOT_DIR}/robots/go2_piper/scene_task.xml"
+simulation_duration: 600.0
+spawn: start
+link_body: Piper  # Isaac Lab's link0 is named Piper in this MuJoCo model.
+tcp_in_ee_m: [-0.0377, 0.0, 0.0]  # Midpoint of the two task-model finger pads.
+startup_s: 3.0
+policy_ramp_s: 1.0
+home_pose: [0.5, 0.0, 0.5]
+velocity_limits: [0.45, 0.25, 0.50]
+acceleration_limits: [0.45, 0.45, 0.70]
+ee_position_limits: [[0.40, 0.75], [-0.35, 0.35], [0.10, 0.80]]
+ee_speed_m_s: 0.10
+ee_angular_speed_rad_s: 0.65
+navigation:
+  velocity_limits: [0.30, 0.25, 0.40]
+  carrying_velocity_limits: [0.45, 0.25, 0.40]
+  carrying_minimum_command: [0.40, 0.25, 0.35]
+  # This exported policy tends to stand under smaller translation commands.
+  minimum_moving_command: [0.30, 0.25, 0.35]
+  position_tolerance_m: 0.16
+  yaw_tolerance_rad: 0.18
+  settle_speed_m_s: 0.10
+  settle_yaw_rate_rad_s: 0.25
+  settle_s: 0.65
+  waypoint_timeout_s: 75.0
+  max_tilt_rad: 0.75
+  min_height_m: 0.16
+  max_start_distance_m: 1.2
+  minimum_expected_speed_m_s: 0.05
+manipulation:
+  standoff_m: 0.55
+  docking_tolerance_m: 0.045
+  place_standoff_m: 0.65
+  place_docking_tolerance_m: 0.10
+  place_target_xyz: [0.0, 3.35, 0.445]  # Near half of the table, within Piper reach.
+  approach_m: 0.08
+  lift_m: 0.12
+  trajectory_s: 4.0
+  timeout_s: 30.0
+  position_tolerance_m: 0.025
+  grasp_tolerance_m: 0.01
+  feedback_gain_s_inv: 0.40
+  max_feedback_bias_m: 0.08
+  orientation_tolerance_rad: 0.55
+  settle_s: 0.6
+  contact_loss_s: 0.35
+  max_slip_m: 0.045
+  min_lift_m: 0.045
+  verify_s: 1.0
+gripper:
+  open: [0.03, -0.03]
+  close: [-0.006, 0.006]
+  kp: 180.0
+  kd: 5.0
+  max_effort: 4.0
+  speed_m_s: 0.035
+door:
+  dock_lateral_m: 0.22
+  hinge: [8.8, -2.9]
+  handle_offset: [-0.10, 1.12, 0.65]
+  opening_angle_rad: -1.25
+  minimum_open_angle_rad: -0.9
+  arc_duration_s: 12.0
+spawns:
+  start: [0.0, -2.7, 0.35, 0.0]
+  ramp: [0.8, -2.2, 0.35, 0.0]
+  gravel: [11.4, -0.9, 0.35, 1.5707963]
+  pick: [11.4, 3.25, 0.35, 1.5707963]
+  door: [8.0, -1.78, 0.35, 0.0]
+  place: [0.0, 2.75, 0.35, 1.5707963]
+routes:
+  flat:
+    - {name: forward_1, x: 0.35, y: -2.7, yaw: 0.0, stop: false}
+    - {name: forward_2, x: 0.70, y: -2.7, yaw: 0.0}
+  ramp:
+    - {name: ramp_entry, x: 1.0, y: -2.2, yaw: 0.0}
+    - {name: ramp_up, x: 2.25, y: -2.2, yaw: 0.0, stop: false}
+    - {name: platform, x: 3.5, y: -2.2, yaw: 0.0, stop: false}
+    - {name: ramp_down, x: 4.75, y: -2.2, yaw: 0.0, stop: false}
+    - {name: ramp_exit, x: 6.1, y: -2.2, yaw: 0.0}
+  gravel:
+    - {name: gravel_entry, x: 11.4, y: -0.9, yaw: 1.5707963}
+    - {name: gravel_start, x: 11.4, y: -0.1, yaw: 1.5707963, stop: false}
+    - {name: gravel_middle, x: 11.4, y: 1.0, yaw: 1.5707963, stop: false}
+    - {name: gravel_end, x: 11.4, y: 2.0, yaw: 1.5707963, stop: false}
+    - {name: gravel_exit, x: 11.4, y: 2.7, yaw: 1.5707963}
+  return:
+    - {name: north_lane, x: 10.5, y: 3.0, yaw: 3.14159265}
+    - {name: return_lane, x: 1.0, y: 3.0, yaw: 3.14159265, stop: false}
+    - {name: place_dock, x: 0.0, y: 2.82, yaw: 1.5707963}
+  home:
+    - {name: west_lane, x: -0.8, y: 2.5, yaw: -1.5707963}
+    - {name: home_lane, x: -0.8, y: -2.7, yaw: -1.5707963, stop: false}
+    - {name: home, x: 0.0, y: -2.7, yaw: 0.0}
+corridors:
+  ramp: {axis: x, start: 1.5, end: 5.5, center: -2.2, max_deviation: 0.55}
+  gravel: {axis: y, start: -0.35, end: 2.15, center: 11.4, max_deviation: 0.55}

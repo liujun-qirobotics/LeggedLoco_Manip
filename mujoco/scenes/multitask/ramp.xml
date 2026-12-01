@@ -1,0 +1,27 @@
+<mujocoinclude>
+  <asset>
+    <!-- 1.5 m horizontal run, 0.15 m rise = 5.71 degrees; 2 m wide. -->
+    <mesh name="ramp_up_mesh" vertex="0 -1 -0.02  0 1 -0.02  1.5 -1 -0.02  1.5 1 -0.02  0 -1 0  0 1 0  1.5 -1 0.15  1.5 1 0.15"/>
+    <mesh name="ramp_down_mesh" vertex="0 -1 -0.02  0 1 -0.02  1.5 -1 -0.02  1.5 1 -0.02  0 -1 0.15  0 1 0.15  1.5 -1 0  1.5 1 0"/>
+  </asset>
+  <worldbody>
+    <geom name="ramp_up" type="mesh" mesh="ramp_up_mesh" pos="1.5 -2.2 0" rgba="0.25 0.29 0.32 1" friction="1 0.005 0.0001"/>
+    <geom name="ramp_platform" type="box" pos="3.5 -2.2 0.075" size="0.5 1 0.075" rgba="0.31 0.35 0.37 1" friction="1 0.005 0.0001"/>
+    <geom name="ramp_down" type="mesh" mesh="ramp_down_mesh" pos="4 -2.2 0" rgba="0.25 0.29 0.32 1" friction="1 0.005 0.0001"/>
+    <!-- Safety-yellow edge markings and grey traction bars are visual only. -->
+    <geom name="ramp_up_edge_left" type="box" pos="2.2496 -1.28 0.079" euler="0 -0.09966865 0" size="0.753 0.045 0.002" rgba="1 0.72 0.05 1" contype="0" conaffinity="0" group="2"/>
+    <geom name="ramp_up_edge_right" type="box" pos="2.2496 -3.12 0.079" euler="0 -0.09966865 0" size="0.753 0.045 0.002" rgba="1 0.72 0.05 1" contype="0" conaffinity="0" group="2"/>
+    <geom name="ramp_down_edge_left" type="box" pos="4.7504 -1.28 0.079" euler="0 0.09966865 0" size="0.753 0.045 0.002" rgba="1 0.72 0.05 1" contype="0" conaffinity="0" group="2"/>
+    <geom name="ramp_down_edge_right" type="box" pos="4.7504 -3.12 0.079" euler="0 0.09966865 0" size="0.753 0.045 0.002" rgba="1 0.72 0.05 1" contype="0" conaffinity="0" group="2"/>
+    <geom name="ramp_platform_edge_left" type="box" pos="3.5 -1.28 0.154" size="0.5 0.045 0.002" rgba="1 0.72 0.05 1" contype="0" conaffinity="0" group="2"/>
+    <geom name="ramp_platform_edge_right" type="box" pos="3.5 -3.12 0.154" size="0.5 0.045 0.002" rgba="1 0.72 0.05 1" contype="0" conaffinity="0" group="2"/>
+    <geom name="ramp_up_bar_1" type="box" pos="1.799 -2.2 0.034" euler="0 -0.09966865 0" size="0.018 0.82 0.002" rgba="0.58 0.62 0.62 1" contype="0" conaffinity="0" group="2"/>
+    <geom name="ramp_up_bar_2" type="box" pos="2.099 -2.2 0.064" euler="0 -0.09966865 0" size="0.018 0.82 0.002" rgba="0.58 0.62 0.62 1" contype="0" conaffinity="0" group="2"/>
+    <geom name="ramp_up_bar_3" type="box" pos="2.399 -2.2 0.094" euler="0 -0.09966865 0" size="0.018 0.82 0.002" rgba="0.58 0.62 0.62 1" contype="0" conaffinity="0" group="2"/>
+    <geom name="ramp_up_bar_4" type="box" pos="2.699 -2.2 0.124" euler="0 -0.09966865 0" size="0.018 0.82 0.002" rgba="0.58 0.62 0.62 1" contype="0" conaffinity="0" group="2"/>
+    <geom name="ramp_down_bar_1" type="box" pos="4.301 -2.2 0.124" euler="0 0.09966865 0" size="0.018 0.82 0.002" rgba="0.58 0.62 0.62 1" contype="0" conaffinity="0" group="2"/>
+    <geom name="ramp_down_bar_2" type="box" pos="4.601 -2.2 0.094" euler="0 0.09966865 0" size="0.018 0.82 0.002" rgba="0.58 0.62 0.62 1" contype="0" conaffinity="0" group="2"/>
+    <geom name="ramp_down_bar_3" type="box" pos="4.901 -2.2 0.064" euler="0 0.09966865 0" size="0.018 0.82 0.002" rgba="0.58 0.62 0.62 1" contype="0" conaffinity="0" group="2"/>
+    <geom name="ramp_down_bar_4" type="box" pos="5.201 -2.2 0.034" euler="0 0.09966865 0" size="0.018 0.82 0.002" rgba="0.58 0.62 0.62 1" contype="0" conaffinity="0" group="2"/>
+  </worldbody>
+</mujocoinclude>

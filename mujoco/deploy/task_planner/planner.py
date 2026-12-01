@@ -1,0 +1,442 @@
+# Copyright (c) 2026, liujun-qirobotics.
+# SPDX-License-Identifier: Apache-2.0
+
+"""World-coordinate tasks; no neural-network or UI dependencies and no arm freeze.
+
+Route-following design follows UNIFP_DEPLOY's Z1 v5 scene planner. This adapter
+uses LeggedManip Lab's mixed Cartesian WBC commands instead of UniFP spheres.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+from .geometry import blend_quaternion, mixed_to_world, quaternion, rotation, world_to_mixed, wrap, yaw
+
+
+@dataclass
+class Step:
+    kind: str
+    name: str
+    value: object = None
+    route: str = ""
+
+
+class TaskPlanner:
+    TASKS = ("flat", "ramp", "gravel", "approach", "pregrasp", "pick", "place", "transfer", "door", "mission", "home")
+
+    def __init__(self, cfg):
+        self.cfg, self.nav, self.manip = cfg, cfg["navigation"], cfg["manipulation"]
+        self.phase, self.task, self.message = "MANUAL", "", "Ready for manual control"
+        self.pending = deque()
+        self.step = None
+        self.command = None
+        self.elapsed = self.stable = self.lost_contact = 0.0
+        self.carrying = False
+        self.object_offset = None
+        self.progress = 0.0
+        self.position_error = self.yaw_error = None
+        self.events = deque(maxlen=80)
+        self.gripper_request = None
+        self.total_steps = self.finished_steps = 0
+        self._start_pose = self._goal_pose = None
+        self._grasp_height = 0.0
+
+    @property
+    def active(self):
+        return self.step is not None or bool(self.pending)
+
+    def _event(self, message):
+        self.message = message
+        self.events.append(message)
+
+    def stop(self, command, message="Task stopped; velocity ramps to zero", failed=False):
+        self.command = np.array(command, dtype=float).copy()
+        self.command[:3] = 0.0
+        self.pending.clear()
+        self.step = None
+        self.phase = "FAILED" if failed else "MANUAL"
+        self._event(message)
+
+    def _route(self, name):
+        return [Step("nav", point["name"], dict(point), name) for point in self.cfg["routes"][name]]
+
+    def _dock(self, target, state, name="dock", heading=None):
+        heading = (
+            (
+                yaw(state.base_quaternion)
+                if np.linalg.norm(target[:2] - state.base_position[:2]) < 0.1
+                else np.arctan2(*(target[:2] - state.base_position[:2])[::-1])
+            )
+            if heading is None
+            else heading
+        )
+        position = target[:2] - self.manip["standoff_m"] * np.array([np.cos(heading), np.sin(heading)])
+        return Step(
+            "nav",
+            name,
+            dict(
+                x=float(position[0]),
+                y=float(position[1]),
+                yaw=float(heading),
+                tolerance=self.manip["docking_tolerance_m"],
+            ),
+        )
+
+    def _pick_steps(self):
+        return [
+            Step("dock_object", "Approach object"),
+            Step("grip", "Open fingers", "open"),
+            Step("ee", "Pregrasp", "pregrasp"),
+            Step("ee", "Grasp pose", "grasp"),
+            Step("grip", "Close fingers", "close"),
+            Step("ee", "Lift object", "lift"),
+            Step("verify_lift", "Verify physical grasp"),
+        ]
+
+    def _place_steps(self):
+        return [
+            Step("dock_place", "Approach place table"),
+            Step("ee", "Lower onto table", "place"),
+            Step("grip", "Release object", "open"),
+            Step("verify_place", "Verify placement"),
+            Step("ee", "Retract from table", "retract"),
+        ]
+
+    def _door_steps(self):
+        return [
+            Step("dock_door", "Approach door handle"),
+            Step("grip", "Open fingers", "open"),
+            Step("ee", "Door pregrasp", "door_pregrasp"),
+            Step("ee", "Door handle", "door_grasp"),
+            Step("grip", "Hold door handle", "door_close"),
+            Step("door_arc", "Swing door"),
+            Step("grip", "Release handle", "open"),
+            Step("ee", "Retract from door", "door_retract"),
+        ]
+
+    def start(self, name, state, command):
+        if self.active:
+            raise ValueError("Stop the current task before starting another")
+        if name not in self.TASKS:
+            raise ValueError(f"Unknown task: {name}")
+        if name in ("pick", "pregrasp", "transfer", "door", "mission") and self.carrying:
+            raise ValueError("Place or release the carried object first")
+        if name == "place" and not self.carrying:
+            raise ValueError("A verified grasp is required before placement")
+        if name == "flat":
+            first = self.cfg["routes"][name][0]
+            if np.linalg.norm(state.base_position[:2] - [first["x"], first["y"]]) > self.nav["max_start_distance_m"]:
+                raise ValueError("Move closer to the flat route start or use Reset scene")
+        self.task, self.phase = name, "AUTO"
+        self.command = np.array(command, dtype=float).copy()
+        self.command[:3] = 0.0
+        if name in self.cfg["routes"]:
+            steps = self._route(name)
+        elif name == "approach":
+            steps = [Step("dock_object", "Approach object")]
+        elif name == "pregrasp":
+            steps = self._pick_steps()[:3]
+        elif name == "pick":
+            steps = self._pick_steps()
+        elif name == "place":
+            steps = self._place_steps()
+        elif name == "transfer":
+            steps = self._pick_steps() + self._route("return") + self._place_steps()
+        elif name == "door":
+            steps = self._door_steps()
+        else:
+            steps = (
+                self._route("ramp")
+                + self._door_steps()
+                + [Step("nav", "Pass open doorway", dict(x=9.6, y=-2.2, yaw=0.0))]
+                + self._route("gravel")
+                + self._pick_steps()
+                + self._route("return")
+                + self._place_steps()
+                + self._route("home")
+            )
+        self.pending = deque(steps)
+        self.total_steps, self.finished_steps, self.progress = len(steps), 0, 0.0
+        self.lost_contact = 0.0
+        self._event(f"Started {name}; direct waypoint tracking, no obstacle avoidance")
+
+    def _handle_position(self, angle):
+        door = self.cfg["door"]
+        offset = np.asarray(door["handle_offset"])
+        xy = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]]) @ offset[:2]
+        return np.r_[np.asarray(door["hinge"]) + xy, offset[2]]
+
+    def _begin(self, state):
+        self.step = self.pending.popleft()
+        step = self.step
+        self.elapsed = self.stable = 0.0
+        self._settling = False
+        self.position_error = self.yaw_error = None
+        if step.kind == "dock_object":
+            self.step = self._dock(state.object_position, state)
+        elif step.kind == "dock_place":
+            self.step = self._dock(np.array([0.0, 3.5, 0.44]), state, heading=np.pi / 2)
+            # The wider destination table needs more chassis/foot clearance.
+            self.step.value["y"] = 3.5 - self.manip["place_standoff_m"]
+            self.step.value["tolerance"] = self.manip["place_docking_tolerance_m"]
+        elif step.kind == "dock_door":
+            self.step = self._dock(self._handle_position(state.door_angle), state, heading=0.0)
+            self.step.value["y"] -= self.cfg["door"]["dock_lateral_m"]
+        elif step.kind == "grip":
+            self.gripper_request = "close" if step.value == "door_close" else step.value
+            self._grasp_height = float(state.object_position[2]) if step.value == "close" else self._grasp_height
+            if step.value == "open" and self.carrying:
+                self.carrying = False
+        elif step.kind == "ee":
+            self.ee_bias = np.zeros(3)
+            self._start_pose = mixed_to_world(self.command[3:], state.link_position, state.link_quaternion)
+            self._goal_pose = self._ee_goal(step.value, state)
+            self._require_reachable(self._goal_pose, state)
+        elif step.kind == "door_arc":
+            self.door_start = state.door_angle
+            self.door_orientation = self._horizontal(state)
+            self.door_progress = 0.0
+        self.phase = self.step.kind.upper()
+        if self.step.kind == "nav":
+            target = self.step.value
+            distance = np.linalg.norm(state.base_position[:2] - [target["x"], target["y"]])
+            self.step_timeout = max(
+                self.nav["waypoint_timeout_s"], 1.5 * distance / self.nav["minimum_expected_speed_m_s"] + 15.0
+            )
+        self._event(self.step.name)
+
+    def _horizontal(self, state):
+        return quaternion(Rotation.from_euler("z", yaw(state.base_quaternion)))
+
+    def _ee_goal(self, mode, state):
+        q = self._horizontal(state)
+        tcp = state.object_position.copy()
+        forward = rotation(q).apply([1.0, 0.0, 0.0])
+        if mode in ("door_pregrasp", "door_grasp", "door_retract"):
+            tcp = self._handle_position(state.door_angle)
+            if mode != "door_grasp":
+                tcp -= forward * (0.12 if mode == "door_retract" else self.manip["approach_m"])
+        elif mode == "pregrasp":
+            tcp -= forward * self.manip["approach_m"]
+        elif mode == "lift":
+            tcp = state.tcp_position + np.array([0.0, 0.0, self.manip["lift_m"]])
+            q = state.ee_quaternion
+        elif mode == "place":
+            tcp = np.array(self.manip["place_target_xyz"]) - rotation(q).apply(self.object_offset)
+        elif mode == "retract":
+            tcp = state.tcp_position - forward * 0.10 + np.array([0.0, 0.0, 0.10])
+        return tcp - rotation(q).apply(self.cfg["tcp_in_ee_m"]), q
+
+    def _require_reachable(self, pose, state):
+        cmd = world_to_mixed(*pose, state.link_position, state.link_quaternion)
+        limits = np.asarray(self.cfg["ee_position_limits"])
+        if np.any(cmd[:3] < limits[:, 0] - 1e-6) or np.any(cmd[:3] > limits[:, 1] + 1e-6):
+            raise ValueError(f"EE target outside WBC command range: {np.round(cmd[:3], 3)}; adjust docking or target")
+        return cmd
+
+    def _finish(self):
+        self.finished_steps += 1
+        self.progress = self.finished_steps / self.total_steps
+        self.step = None
+        if not self.pending:
+            self.phase = "COMPLETE"
+            self.command[:3] = 0.0
+            self._event(f"{self.task} complete" + ("; holding object" if self.carrying else ""))
+
+    def _navigate(self, state, dt):
+        point = self.step.value
+        limits = np.asarray(self.nav["carrying_velocity_limits"] if self.carrying else self.nav["velocity_limits"])
+        error = np.array([point["x"], point["y"]]) - state.base_position[:2]
+        distance = float(np.linalg.norm(error))
+        heading = yaw(state.base_quaternion)
+        tolerance = point.get("tolerance", self.nav["position_tolerance_m"])
+        # Face long approaches; close to the point, honor the configured final heading.
+        target_yaw = np.arctan2(error[1], error[0]) if distance > 0.8 else point["yaw"]
+        ye = wrap(target_yaw - heading)
+        self.position_error, self.yaw_error = distance, wrap(point["yaw"] - heading)
+        # Once inside the goal, let the policy decelerate without repeatedly restarting
+        # its gait on millimetre-scale crossings of the arrival boundary.
+        arrival_tolerance = tolerance + (min(0.05, tolerance * 0.3) if self._settling else 0.0)
+        if distance < arrival_tolerance and abs(self.yaw_error) < self.nav["yaw_tolerance_rad"]:
+            self._settling = True
+            self.command[:3] = 0.0
+            if not point.get("stop", True):
+                self._finish()
+                return
+            settled = (
+                np.linalg.norm(state.linear_velocity[:2]) < self.nav["settle_speed_m_s"]
+                and np.linalg.norm(state.angular_velocity) < self.nav["settle_yaw_rate_rad_s"]
+            )
+            self.stable = self.stable + dt if settled else 0.0
+            if self.stable >= self.nav["settle_s"]:
+                self._finish()
+        else:
+            self._settling = False
+            self.stable = 0.0
+            c, s = np.cos(heading), np.sin(heading)
+            ex, ey = np.array([[c, s], [-s, c]]) @ error
+            direction = max(0.0, np.cos(min(abs(ye), np.pi / 2)))
+            self.command[:3] = np.clip(
+                [0.8 * ex * direction, 0.8 * ey * direction, 1.2 * ye],
+                -limits,
+                limits,
+            )
+            minimum = self.nav["carrying_minimum_command"] if self.carrying else self.nav["minimum_moving_command"]
+            # A position P-controller otherwise decays into this policy's standing region.
+            for i, e in enumerate((ex, ey)):
+                if abs(e) > tolerance * 0.65 and direction > 0.7:
+                    self.command[i] = np.sign(e) * max(abs(self.command[i]), minimum[i])
+            if abs(ye) > self.nav["yaw_tolerance_rad"]:
+                self.command[2] = np.sign(ye) * max(abs(self.command[2]), minimum[2])
+        corridor = self.cfg.get("corridors", {}).get(self.step.route if self.step else "")
+        if corridor and self.finished_steps > 0:
+            axis = 0 if corridor["axis"] == "x" else 1
+            if corridor["start"] <= state.base_position[axis] <= corridor["end"]:
+                if abs(state.base_position[1 - axis] - corridor["center"]) > corridor["max_deviation"]:
+                    raise ValueError("Robot left the configured terrain corridor")
+
+    def tick(self, state, dt):
+        if not self.active:
+            return self.command
+        try:
+            values = np.r_[
+                state.base_position,
+                state.base_quaternion,
+                state.ee_position,
+                state.object_position,
+                state.linear_velocity,
+                state.angular_velocity,
+            ]
+            if not np.isfinite(values).all():
+                raise ValueError("Non-finite simulation state")
+            tilt = rotation(state.base_quaternion).as_euler("xyz")[:2]
+            if np.max(np.abs(tilt)) > self.nav["max_tilt_rad"] or state.base_position[2] < self.nav["min_height_m"]:
+                raise ValueError("Base posture outside task limits")
+            if self.carrying:
+                self.lost_contact = 0.0 if all(state.contacts) else self.lost_contact + dt
+                relative = rotation(state.ee_quaternion).inv().apply(state.object_position - state.tcp_position)
+                if (
+                    self.lost_contact > self.manip["contact_loss_s"]
+                    or np.linalg.norm(relative - self.object_offset) > self.manip["max_slip_m"]
+                ):
+                    self.carrying = False
+                    raise ValueError("Carried object lost finger contact or slipped")
+            if self.step is None:
+                self._begin(state)
+            self.elapsed += dt
+            kind = self.step.kind
+            timeout = self.step_timeout if kind == "nav" else self.manip["timeout_s"]
+            if self.elapsed > timeout:
+                raise ValueError(f"{self.step.name} timed out")
+            if kind == "nav":
+                self._navigate(state, dt)
+            elif kind == "ee":
+                self.command[:3] = 0.0
+                u = min(1.0, self.elapsed / self.manip["trajectory_s"])
+                smooth = u**3 * (10.0 - 15.0 * u + 6.0 * u * u)
+                start, goal = self._start_pose, self._goal_pose
+                # Close the physical EE loop around the policy's steady-state bias.
+                # This changes only its Cartesian command, never joint actions or physics.
+                if u >= 1.0:
+                    self.ee_bias = np.clip(
+                        self.ee_bias + (goal[0] - state.ee_position) * self.manip["feedback_gain_s_inv"] * dt,
+                        -self.manip["max_feedback_bias_m"],
+                        self.manip["max_feedback_bias_m"],
+                    )
+                pose = (start[0] + (goal[0] - start[0]) * smooth, blend_quaternion(start[1], goal[1], smooth))
+                pose = (pose[0] + self.ee_bias, pose[1])
+                self.command[3:] = self._require_reachable(pose, state)
+                self.position_error = float(np.linalg.norm(state.ee_position - goal[0]))
+                self.yaw_error = float(
+                    np.linalg.norm((rotation(state.ee_quaternion).inv() * rotation(goal[1])).as_rotvec())
+                )
+                good = (
+                    u >= 1.0
+                    and self.position_error
+                    < self.manip["grasp_tolerance_m" if self.step.value == "grasp" else "position_tolerance_m"]
+                    and self.yaw_error < self.manip["orientation_tolerance_rad"]
+                    and np.linalg.norm(state.linear_velocity[:2]) < self.nav["settle_speed_m_s"]
+                )
+                self.stable = self.stable + dt if good else 0.0
+                if self.stable >= self.manip["settle_s"]:
+                    self._finish()
+            elif kind == "grip":
+                self.command[:3] = 0.0
+                if self.step.value == "close":
+                    self.stable = self.stable + dt if all(state.contacts) else 0.0
+                    if self.stable > 0.25:
+                        self._finish()
+                elif self.elapsed > 2.0:
+                    self._finish()
+            elif kind == "verify_lift":
+                lifted = state.object_position[2] - self._grasp_height > self.manip["min_lift_m"]
+                good = all(state.contacts) and lifted and not state.object_supported
+                self.stable = self.stable + dt if good else 0.0
+                if self.stable >= self.manip["verify_s"]:
+                    self.carrying = True
+                    self.object_offset = (
+                        rotation(state.ee_quaternion).inv().apply(state.object_position - state.tcp_position)
+                    )
+                    self._finish()
+            elif kind == "verify_place":
+                good = (
+                    state.object_supported
+                    and np.linalg.norm(state.object_position[:2] - self.manip["place_target_xyz"][:2]) < 0.10
+                    and abs(state.object_position[2] - 0.44) < 0.025
+                    and np.linalg.norm(state.object_velocity) < 0.035
+                )
+                self.stable = self.stable + dt if good else 0.0
+                if self.stable >= self.manip["verify_s"]:
+                    self._finish()
+            elif kind == "door_arc":
+                # Advance the handle reference only as the real door follows it.
+                self.door_progress = min(1.0, self.door_progress + dt / self.cfg["door"]["arc_duration_s"])
+                nominal = self.door_start + self.door_progress * (
+                    self.cfg["door"]["opening_angle_rad"] - self.door_start
+                )
+                angle = max(nominal, state.door_angle - 0.10)
+                q = quaternion(Rotation.from_euler("z", angle) * rotation(self.door_orientation))
+                tcp = self._handle_position(angle)
+                ee_goal = tcp - rotation(q).apply(self.cfg["tcp_in_ee_m"])
+                self.ee_bias = np.clip(
+                    self.ee_bias + (ee_goal - state.ee_position) * self.manip["feedback_gain_s_inv"] * dt,
+                    -self.manip["max_feedback_bias_m"],
+                    self.manip["max_feedback_bias_m"],
+                )
+                goal = ee_goal + self.ee_bias
+                # Reposition the base along the handle arc to keep the arm in its workspace.
+                heading = angle
+                dock = tcp[:2] - self.manip["standoff_m"] * np.array([np.cos(heading), np.sin(heading)])
+                # Keep the chassis toward the opening, away from the latch-side post.
+                dock -= self.cfg["door"]["dock_lateral_m"] * np.array([-np.sin(heading), np.cos(heading)])
+                delta = rotation(state.base_quaternion).inv().apply(np.r_[dock - state.base_position[:2], 0.0])
+                self.command[:3] = np.clip(
+                    [delta[0], delta[1], wrap(heading - yaw(state.base_quaternion))],
+                    -np.array(self.cfg["velocity_limits"]),
+                    self.cfg["velocity_limits"],
+                )
+                for i in (0, 1):
+                    if abs(delta[i]) > self.manip["docking_tolerance_m"]:
+                        self.command[i] = np.sign(delta[i]) * max(
+                            abs(self.command[i]), self.nav["minimum_moving_command"][i]
+                        )
+                if abs(self.command[2]) > self.nav["yaw_tolerance_rad"]:
+                    self.command[2] = np.sign(self.command[2]) * max(
+                        abs(self.command[2]), self.nav["minimum_moving_command"][2]
+                    )
+                mixed = world_to_mixed(goal, q, state.link_position, state.link_quaternion)
+                limits = np.asarray(self.cfg["ee_position_limits"])
+                # The base catches up while the EE reference stays inside trained position bounds.
+                mixed[:3] = np.clip(mixed[:3], limits[:, 0], limits[:, 1])
+                self.command[3:] = mixed
+                if self.door_progress >= 1.0 and state.door_angle <= self.cfg["door"]["minimum_open_angle_rad"]:
+                    self.command[:3] = 0.0
+                    self._finish()
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            self.stop(self.command, str(exc), failed=True)
+        return self.command.copy()

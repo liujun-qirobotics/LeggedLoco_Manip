@@ -1,0 +1,103 @@
+# Go2-Piper 多任务场景与 Mission Control
+
+使用本项目已经训练的 GO2-PIPER-WBC `policy.pt`，不改训练配置、奖励或策略网络。机械臂与四足始终由同一策略控制，夹爪使用独立的双指 PD 控制。没有冻结臂开关，也没有需要用户逐级确认的验收流程。
+
+场景布局移植自本机 UNIFP_DEPLOY 的 Chitu Z1 v5：15×10 m 房间、连续坡道、带铰链和把手的门、固定碎石、抓取台、放置台和自由圆柱。门把手高度调整为 0.65 m；放置标记位于原放置台的前半部 `(0, 3.35)`，以满足 Piper 的工作范围和底盘净空。原有平地部署入口保持可用。
+
+## 启动
+
+在有图形桌面的终端运行：
+
+```bash
+cd /home/ub/software/LeggedManip_Lab
+source ./activate_leggedmanip.sh
+python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper_scene.py
+```
+
+同时打开 MuJoCo 和深色 Mission Control 面板。前约 4.5 个仿真秒用于站稳和策略渐入，之后可以直接操作。
+
+![Mission Control](imgs/mission_panel.png)
+
+- 左侧为俯视地图、路线预览及任务选择；右侧为手动控制、任务进度和状态记录。
+- 选择任务，点击 **Run selected**。自动任务期间，面板滑块不会抢占任务指令。
+- 点击 **Stop / take over** 或按空格中止任务，速度指令平滑归零，保留当前末端参考，然后交回手动控制。停止不会自动松开夹爪。
+- 面板获得焦点时，按住 **W/S、A/D、Q/E** 控制前后、横移、转向。松开键或切走焦点会停止该键盘命令。速度滑块释放时回零。
+- 末端 X/Y 为 `link0` 局部坐标，Z 为世界高度；姿态滑块是相对训练默认朝向的角度偏移。MuJoCo 中对应 Isaac Lab `link0` 的 body 名是 `Piper`。
+- **Open fingers / Close / Hold** 单独控制夹爪。自动任务中要先停止才能手动操作夹爪。
+- 底部 **Reset scene** 会显式重置整个仿真，并选择初始位置；活动任务或已验证持物状态下不能直接重置。自动流程不通过重置、吸附或修改物体位置来完成任务。
+
+## 任务与命令
+
+所有命令都在已加载上述环境的项目根目录执行。可增加 `--duration 秒数`；这里的时长为仿真时间。
+
+| 任务 | 行为 |
+|---|---|
+| `flat`、`ramp`、`gravel` | 世界坐标路径点跟随、航向调整和到位停稳；坡道/碎石中间点连续通过 |
+| `approach` | 根据圆柱当前位置计算停靠点并接近 |
+| `pregrasp` | 自动接近、张爪并移动至预抓取位置 |
+| `pick` | 自动接近、预抓取、闭爪、抬升并验证双指接触与真实升高 |
+| `place` | 将已验证抓持的物体放到放置台；空手时拒绝启动 |
+| `transfer` | 抓取、沿北侧返回路线搬运、放置 |
+| `home` | 沿西侧路线返回起点 |
+| `door` | 实验入口：把手接近、闭爪、带底盘跟随的圆弧开门 |
+| `mission` | 实验入口：坡道→开门→碎石→抓取→返回→放置→回家 |
+
+直接在抓取台附近启动界面：
+
+```bash
+python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper_scene.py --spawn pick
+```
+
+启动后自动执行抓取，界面保留观察：
+
+```bash
+python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper_scene.py --spawn pick --task pick
+```
+
+无界面执行并保存结果：
+
+```bash
+python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper_scene.py \
+  --headless --spawn pick --task pick --duration 120 \
+  --report outputs/missions/pick.json
+```
+
+无界面搬运放置入口：
+
+```bash
+python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper_scene.py \
+  --headless --spawn pick --task transfer --duration 500 \
+  --report outputs/missions/transfer.json
+```
+
+完整任务的实验入口：
+
+```bash
+python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper_scene.py --task mission --duration 900
+```
+
+`--spawn` 可选 `start/ramp/gravel/pick/door/place`。无界面运行默认尽快计算，任务结束后退出；`--realtime` 按实时速度运行，`--keep-running` 在任务完成后继续保持到设定时长。失败或任务未完成时退出码为 2。不指定 `--report` 时自动保存到 `outputs/missions/`，包含阶段、错误原因、底盘/末端/物体状态、双指接触和门角度。
+
+## 配置与实现
+
+- `mujoco/deploy/deploy_mujoco/go2_piper/config_scene.yaml`：路线、任务门限、夹爪、停靠距离、末端反馈、出生点；通过 `policy_config` 读取现有 `config_wbc.yaml` 的策略和 PD 参数。
+- `mujoco/robots/go2_piper/scene_task.xml`：场景入口；`go2piper_task.xml` 为保留原模型的任务变体，补充两个夹爪关节、指腹碰撞与 TCP。
+- `mujoco/scenes/multitask/`：房间、坡道、门、碎石及任务物体，来自 UNIFP_DEPLOY 的对应场景文件。
+- `mujoco/deploy/task_planner/geometry.py`：世界位姿与 WBC 混合坐标变换，使用完整 `link0` 姿态。
+- `controller.py`：按名称映射机器人关节和执行器，保持原部署的 210 维观测、18 维动作及历史顺序；门、物体和手指不混入策略观测。
+- `planner.py`：导航、末端轨迹、抓取/放置和实验任务；只通过高层指令驱动策略。末端位置使用有界反馈补偿策略稳态偏差，任务成功根据实际物理状态判定。
+- `panel.py`、`runtime.py`：桌面面板、指令控制权、物理主循环及运行报告。无需 ROS、网页服务或额外的 UI 包。
+
+原部署命令仍为：
+
+```bash
+python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper.py config_wbc.yaml
+```
+
+## 本次运行记录与范围
+
+本机无界面运行已完成平地路线、物理抓取抬升，以及完整的抓取→北侧路线搬运→放置→撤臂（约 118 个仿真秒）。完整任务试跑通过坡道后进入开门流程。开门轨迹与底盘跟随仍有接触、净空及策略响应限制，试跑未稳定达到配置的开门角度，因此 `door` 和 `mission` 在面板标注为 beta，不能视作已跑通的完整自主闭环。搬运放置入口同样依据实际接触与支撑状态决定成功，不会将轨迹执行结束视为物体已经放好。
+
+规划器使用 MuJoCo 世界位姿真值，固定路线不包含 SLAM 或自动避障。从当前位置到路线入口必须可直达。碎石为固定地形；当前策略训练地形是平面，地形迁移能力取决于该策略。默认模型来自当前部署目录，不会修改或重训策略。
+
+开发回归检查可运行 `python scripts/check_scene_planner.py`，覆盖混合坐标、动态物体与机器人索引隔离、停止接管及抓取成功条件。

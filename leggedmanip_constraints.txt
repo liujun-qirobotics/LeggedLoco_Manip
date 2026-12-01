@@ -1,0 +1,9 @@
+torch==2.7.0+cu128
+torchvision==0.22.0+cu128
+rsl-rl-lib==5.0.1
+tensordict==0.9.0
+packaging==23.2
+pytest==8.3.5
+wheel==0.45.1
+numpy<2
+setuptools<82
