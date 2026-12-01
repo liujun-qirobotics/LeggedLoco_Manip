@@ -8,12 +8,16 @@
       <!-- A push along +X produces negative hinge angle: the door swings inward. -->
       <joint name="door_hinge" type="hinge" axis="0 0 1" range="-1.57 0" damping="1.0" frictionloss="0.15"/>
       <geom name="door_panel" type="box" pos="0 0.70 1.055" size="0.035 0.69 1.035" mass="12" rgba="0.43 0.30 0.20 1" friction="0.8 0.005 0.0001"/>
-      <!-- Fixed handle on both sides; no latch or handle joint in this first version. -->
-      <geom name="door_handle_front_mount" type="capsule" fromto="-0.035 1.20 0.65 -0.10 1.20 0.65" size="0.014" mass="0.05" rgba="0.67 0.68 0.68 1"/>
-      <geom name="door_handle_front" type="capsule" fromto="-0.10 1.20 0.65 -0.10 1.04 0.65" size="0.014" mass="0.05" rgba="0.67 0.68 0.68 1"/>
-      <!-- Rear handle. -->
-      <geom name="door_handle_back_mount" type="capsule" fromto="0.035 1.20 0.65 0.075 1.20 0.65" size="0.014" mass="0.05" rgba="0.67 0.68 0.68 1"/>
-      <geom name="door_handle_back" type="capsule" fromto="0.075 1.20 0.65 0.075 1.04 0.65" size="0.014" mass="0.05" rgba="0.67 0.68 0.68 1"/>
+      <!-- Both levers share a spindle. Positive angle presses the lever downward;
+           a light torsion spring returns it to horizontal. No latch is modelled. -->
+      <body name="door_handle" pos="0 1.20 0.65" gravcomp="1">
+        <joint name="door_handle_hinge" type="hinge" axis="1 0 0" range="0 0.785398" limited="true"
+               stiffness="0.15" springref="0" damping="0.03" frictionloss="0.005" armature="0.002"/>
+        <geom name="door_handle_front_mount" type="capsule" fromto="-0.035 0 0 -0.10 0 0" size="0.014" mass="0.05" rgba="0.67 0.68 0.68 1"/>
+        <geom name="door_handle_front" type="capsule" fromto="-0.10 0 0 -0.10 -0.16 0" size="0.014" mass="0.05" rgba="0.67 0.68 0.68 1"/>
+        <geom name="door_handle_back_mount" type="capsule" fromto="0.035 0 0 0.075 0 0" size="0.014" mass="0.05" rgba="0.67 0.68 0.68 1"/>
+        <geom name="door_handle_back" type="capsule" fromto="0.075 0 0 0.075 -0.16 0" size="0.014" mass="0.05" rgba="0.67 0.68 0.68 1"/>
+      </body>
     </body>
   </worldbody>
 </mujocoinclude>

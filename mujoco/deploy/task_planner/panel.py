@@ -25,6 +25,58 @@ BG, CARD, INK, MUTED = "#0b1220", "#141f30", "#e8eef5", "#91a3b9"
 ACCENT, BORDER, RED, GOLD = "#54dfc3", "#25354b", "#fa7a87", "#e7bd73"
 
 
+class RoundedCard(tk.Frame):
+    """A resizable rounded panel whose children use ordinary Tk geometry managers."""
+
+    def __init__(self, parent, *, padx=20, pady=16):
+        super().__init__(parent, bg=parent.cget("bg"), highlightthickness=0)
+        self.canvas = tk.Canvas(self, bg=parent.cget("bg"), highlightthickness=0, bd=0)
+        self.canvas.pack(fill="both", expand=True)
+        self.content = tk.Frame(self.canvas, bg=CARD, padx=padx, pady=pady)
+        self.window = self.canvas.create_window(0, 0, window=self.content, anchor="nw")
+        self.canvas.bind("<Configure>", self._resize)
+        self.content.bind("<Configure>", self._requested_size)
+
+    def _requested_size(self, _event):
+        self.canvas.configure(width=self.content.winfo_reqwidth() + 20, height=self.content.winfo_reqheight() + 20)
+
+    def _resize(self, event):
+        w, h, r = event.width, event.height, 22
+        points = (
+            1,
+            r,
+            1,
+            1,
+            r,
+            1,
+            w - r,
+            1,
+            w - 1,
+            1,
+            w - 1,
+            r,
+            w - 1,
+            h - r,
+            w - 1,
+            h - 1,
+            w - r,
+            h - 1,
+            r,
+            h - 1,
+            1,
+            h - 1,
+            1,
+            h - r,
+        )
+        self.canvas.delete("card_background")
+        self.canvas.create_polygon(
+            *points, smooth=True, splinesteps=24, fill=CARD, outline=BORDER, tags="card_background"
+        )
+        self.canvas.tag_lower("card_background")
+        self.canvas.coords(self.window, 10, 10)
+        self.canvas.itemconfigure(self.window, width=max(1, w - 20), height=max(1, h - 20))
+
+
 def register_core_times_font():
     """Conda Tk without Xft needs the user font directory on the X11 font path."""
     font_dir = Path.home() / ".local/share/fonts/TimesNewRoman"
@@ -179,11 +231,14 @@ class MissionPanel:
         )
 
     def _card(self, parent, title, subtitle=""):
-        frame = tk.Frame(parent, bg=CARD, padx=20, pady=16, highlightbackground=BORDER, highlightthickness=1)
-        self._label(frame, title, size=12, bold=True).pack(anchor="w")
+        frame = RoundedCard(parent)
+        content = frame.content
+        self._label(content, title, size=12, bold=True).pack(anchor="w")
         if subtitle:
-            self._label(frame, subtitle, color=MUTED, size=9).pack(anchor="w", pady=(5, 12))
-        return frame
+            self._label(content, subtitle, color=MUTED, size=9).pack(anchor="w", pady=(5, 12))
+        # The external card owns layout while callers populate its content.
+        content.pack = frame.pack
+        return content
 
     def _build(self):
         top = tk.Frame(self.root, bg=BG, padx=25, pady=18)
@@ -218,8 +273,9 @@ class MissionPanel:
         strip = tk.Frame(self.root, bg=BG, padx=25)
         strip.pack(fill="x", pady=(0, 16))
         for title in ("BASE / WORLD", "END EFFECTOR / WORLD", "OBJECT / CONTACT", "MISSION / TIME"):
-            box = tk.Frame(strip, bg=CARD, padx=14, pady=12, highlightthickness=1, highlightbackground=BORDER)
-            box.pack(side="left", expand=True, fill="both", padx=(0, 8))
+            card = RoundedCard(strip, padx=14, pady=12)
+            card.pack(side="left", expand=True, fill="both", padx=(0, 8))
+            box = card.content
             self._label(box, title, color=MUTED, size=8, bold=True).pack(anchor="w")
             v = tk.StringVar(value="—")
             self._label(box, textvariable=v, size=11, bold=True).pack(anchor="w", pady=(8, 0))
@@ -247,13 +303,13 @@ class MissionPanel:
             (
                 ("01  Flat", "flat"),
                 ("02  Ramp", "ramp"),
-                ("03  Gravel", "gravel"),
-                ("Approach", "approach"),
-                ("Pregrasp", "pregrasp"),
-                ("Pick + lift", "pick"),
-                ("Door · beta", "door"),
-                ("Place", "place"),
-                ("Transfer", "transfer"),
+                ("03  Door", "door"),
+                ("04  Gravel", "gravel"),
+                ("05  Transfer", "transfer"),
+                ("05-1  Approach", "approach"),
+                ("05-2  Pregrasp", "pregrasp"),
+                ("05-3  Pick + lift", "pick"),
+                ("05-4  Place", "place"),
             )
         ):
             b = tk.Radiobutton(
@@ -283,7 +339,7 @@ class MissionPanel:
             row, "Run selected  →", lambda: self.requests.append(("task", self.selected.get())), primary=True
         )
         self.run_button.pack(side="left")
-        self.mission_button = self._button(row, "Mission · beta", lambda: self.requests.append(("task", "mission")))
+        self.mission_button = self._button(row, "Full mission", lambda: self.requests.append(("task", "mission")))
         self.mission_button.pack(side="left", padx=8)
         self._button(row, "Stop / take over", self.stop, danger=True).pack(side="right")
         controls = self._card(right, "MANUAL CONTROL", "Focus panel or MuJoCo; hold W/S · A/D · Q/E, release to stop")

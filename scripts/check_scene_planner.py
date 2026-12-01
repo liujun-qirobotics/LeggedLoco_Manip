@@ -98,6 +98,23 @@ class ScenePlannerChecks(unittest.TestCase):
             c.update(np.full(10, np.nan), 0.02, 1.0)
         np.testing.assert_array_equal(target, c.target)
 
+    def test_door_handle_presses_down_and_springs_back(self):
+        model, data = self.model, self.data
+        joint = model.joint("door_handle_hinge").id
+        pos, vel = model.jnt_qposadr[joint], model.jnt_dofadr[joint]
+        geom = model.geom("door_handle_front").id
+        mujoco.mj_forward(model, data)
+        height = data.geom_xpos[geom, 2]
+        for _ in range(300):
+            data.qfrc_applied[vel] = 0.08
+            mujoco.mj_step(model, data)
+        self.assertGreater(data.qpos[pos], 0.1)
+        self.assertLess(data.geom_xpos[geom, 2], height)
+        data.qfrc_applied[vel] = 0.0
+        for _ in range(1500):
+            mujoco.mj_step(model, data)
+        self.assertLess(abs(data.qpos[pos]), 0.05)
+
     def test_panel_task_takeover_and_explicit_scene_reset(self):
         session = DeploymentSession(build_parser().parse_args(["--headless"]))
 
