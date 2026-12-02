@@ -1,107 +1,192 @@
 # Copyright (c) 2026, liujun-qirobotics.
 # SPDX-License-Identifier: Apache-2.0
 
-# Joint arrays retain config_wbc.yaml's FL / FR / RL / RR / arm order.
+# WBC 策略配置文件，相对于本文件所在目录；包含模型路径、控制周期及关节 PD 参数。
 policy_config: config_wbc.yaml
+# 多任务 MuJoCo 场景 XML；{CURRENT_ROOT_DIR} 指向项目的 mujoco 目录。
 scene_path: "{CURRENT_ROOT_DIR}/robots/go2_piper/scene_task.xml"
+# 默认最长仿真时长（秒）；可通过命令行 --duration 覆盖。
 simulation_duration: 600.0
+# 默认出生点名称，对应下方 spawns；可通过 --spawn 覆盖。
 spawn: start
-link_body: Piper  # Isaac Lab's link0 is named Piper in this MuJoCo model.
-tcp_in_ee_m: [-0.03245, 0.0, 0.0]  # Midpoint of the original finger meshes.
+# 训练中 link0 对应的 MuJoCo 刚体名称，用于末端混合坐标计算。
+link_body: Piper
+# TCP 在末端刚体坐标系下的 XYZ 偏移（米），对应两指中点。
+tcp_in_ee_m: [-0.03245, 0.0, 0.0]
+# 策略接管前由 PD 控制站稳的时间（秒）。
 startup_s: 3.0
+# 默认末端目标 [局部 X、局部 Y、世界 Z]（米）。
 home_pose: [0.5, 0.0, 0.4]
-mount_z_offset: 0.45  # Match the original KeyboardController, independent of body motion.
-manual_velocity_limits: [0.40, 0.25, 0.40]
-velocity_limits: [1.0, 0.6, 1.0]  # Policy training limits: vx, vy, yaw.
+# 原版末端控制使用的固定安装高度补偿（米），并非实时机身高度。
+mount_z_offset: 0.45
+# 手动控制 [前后、横移、偏航] 的速度幅值；单位分别为 m/s、m/s、rad/s。
+manual_velocity_limits: [1.0, 1.0, 1.0]
+# 策略输入的全局速度幅值上限 [前后、横移、偏航]，单位 m/s、m/s、rad/s。
+velocity_limits: [1.0, 0.6, 1.0]
+# 速度指令加速度幅值上限 [前后、横移、偏航]，单位 m/s²、m/s²、rad/s²。
 acceleration_limits: [0.45, 0.45, 0.70]
+# 速度指令加加速度幅值上限 [前后、横移、偏航]，单位 m/s³、m/s³、rad/s³。
+velocity_jerk_limits: [2.5, 2.5, 4.0]
+# 末端混合坐标各轴的 [最小值、最大值]（米）；X/Y 为 link0 局部坐标，Z 为世界高度。
 ee_position_limits: [[0.40, 0.75], [-0.35, 0.35], [0.10, 0.80]]
+# 末端位置指令变化速率上限（米/秒）。
 ee_speed_m_s: 0.10
+# 末端姿态指令角速度上限（弧度/秒）。
 ee_angular_speed_rad_s: 0.65
+# 底盘自动导航参数。
 navigation:
+  # 各工况速度指令上限 [前后、横移、偏航]，单位 m/s、m/s、rad/s；同时受全局上限约束。
   speed_profiles:
-    flat: [0.40, 0.25, 0.40]
-    ramp: [0.30, 0.15, 0.30]
-    gravel: [0.30, 0.15, 0.30]
-    carry: [0.45, 0.25, 0.40]
+    # 平地路线及普通接近所用上限。
+    flat: [0.8, 0.8, 0.80]
+    # 坡道自动路线所用上限。
+    ramp: [0.80, 0.8, 0.80]
+    # 碎石自动路线所用上限；入口偏航上限过低时会临时提高，详见任务指南。
+    gravel: [0.80, 0.8, 0.80]
+    # 持物移动上限；若同时经过地形路线，与地形上限逐轴取较小值。
+    carry: [0.8, 0.8, 0.80]
+  # 持物行走时为克服策略低速站立区采用的最低指令幅值 [前后、横移、偏航]，仍受上限约束。
   carrying_minimum_command: [0.40, 0.25, 0.35]
-  # This exported policy tends to stand under smaller translation commands.
+
+  # 非持物行走时采用的最低指令幅值 [前后、横移、偏航]，仍受上限约束。
   minimum_moving_command: [0.30, 0.25, 0.35]
+  # 导航点默认平面位置到达容差（米），可被单个点的 tolerance 覆盖。
   position_tolerance_m: 0.16
+  # 导航目标偏航角容差（弧度）。
   yaw_tolerance_rad: 0.18
+  # 判定导航停稳时，底盘水平线速度的阈值（米/秒）。
   settle_speed_m_s: 0.10
+  # 判定导航停稳时，底盘角速度范数的阈值（弧度/秒）。
   settle_yaw_rate_rad_s: 0.25
+  # 持续满足该阶段停稳条件的最短时间（秒）。
   settle_s: 0.65
+  # 单个导航点的基础超时（秒）；远距离时规划器会按距离延长。
   waypoint_timeout_s: 75.0
+  # 自动任务允许的底盘横滚或俯仰角绝对值上限（弧度）。
   max_tilt_rad: 0.75
+  # 自动任务允许的底盘最低世界高度（米）。
   min_height_m: 0.16
+  # 启动 flat 路线时，到首个路径点允许的最大距离（米）。
   max_start_distance_m: 1.2
+  # 按航点距离估算导航超时使用的最低预期速度（米/秒），不是速度命令。
   minimum_expected_speed_m_s: 0.05
+# 抓取、放置和末端轨迹参数。
 manipulation:
+  # 接近目标或沿门把手轨迹运动时的底盘前向停靠距离（米）。
   standoff_m: 0.55
+  # 普通停靠位置容差（米），也用于推门时的底盘位置修正阈值。
   docking_tolerance_m: 0.045
+  # 放置台前底盘停靠距离（米），用于保留台面与足端净空。
   place_standoff_m: 0.65
+  # 放置台停靠位置容差（米）。
   place_docking_tolerance_m: 0.10
-  place_target_xyz: [0.0, 3.35, 0.445]  # Near half of the table, within Piper reach.
+  # 物体放置目标在世界坐标系下的 XYZ（米）。
+  place_target_xyz: [0.0, 3.35, 0.445]
+  # 抓取预抓取点相对目标沿前向后退的距离（米）。
   approach_m: 0.08
+  # 抓取后 TCP 沿世界 Z 轴的目标抬升距离（米）。
   lift_m: 0.12
+  # 普通末端位姿轨迹的名义插值时间（秒）；实际完成还需满足误差与停稳条件。
   trajectory_s: 4.0
+  # 非导航任务步骤的超时时间（秒）。
   timeout_s: 30.0
+  # 普通末端目标的位置误差容差（米）。
   position_tolerance_m: 0.025
+  # 抓取目标的位置误差容差（米）；门抓取还使用接触条件。
   grasp_tolerance_m: 0.01
+  # 末端位置误差积分补偿增益（1/秒）。
   feedback_gain_s_inv: 0.40
+  # 末端位置反馈补偿在各轴上的最大绝对值（米）。
   max_feedback_bias_m: 0.08
+  # 末端实际姿态与目标姿态的旋转误差容差（弧度）。
   orientation_tolerance_rad: 0.55
+  # 末端持续满足到位条件的时间（秒）。
   settle_s: 0.6
+  # 持物期间允许双指接触不完整的最长连续时间（秒）。
   contact_loss_s: 0.35
+  # 持物期间物体相对 TCP 位置变化允许的最大值（米）。
   max_slip_m: 0.045
+  # 判断抓取成功所需的物体最小实际抬升高度（米）。
   min_lift_m: 0.045
+  # 抓取抬升或放置状态需持续满足验证条件的时间（秒）。
   verify_s: 1.0
+# 独立于 WBC 策略的双指夹爪 PD 控制参数。
 gripper:
-  initial: [0.0, 0.0]  # Original fixed-finger resting configuration.
+  # 两个手指关节初始位置（米）。
+  initial: [0.0, 0.0]
+  # 两个手指关节张开目标位置（米）。
   open: [0.03, -0.03]
+  # 两个手指关节闭合目标位置（米）；接触物体后由力矩上限约束。
   close: [-0.006, 0.006]
+  # 夹爪关节 PD 位置比例增益。
   kp: 180.0
+  # 夹爪关节 PD 速度阻尼增益。
   kd: 5.0
+  # 每个夹爪关节的最大驱动力幅值。
   max_effort: 4.0
+  # 夹爪关节目标位置的变化速率上限（米/秒）。
   speed_m_s: 0.035
+# 门模型与推门轨迹参数；单位采用米、弧度、秒。
 door:
-  dock_lateral_m: 0.22
+  # 推门跟随时底盘相对把手轨迹向门轴侧的横向偏置（米）。
+  dock_lateral_m: 0.36
+  # 门轴在世界坐标系中的 [X、Y] 位置（米），应与场景 XML 一致。
   hinge: [8.8, -2.9]
+  # 门把手相对门轴的几何偏移 [X、Y、Z]（米）；供几何辅助函数使用，实际抓取读取仿真状态。
   handle_offset: [-0.10, 1.12, 0.65]
+  # 推门轨迹的名义目标门角（弧度）；实际切换条件另由规划器决定。
   opening_angle_rad: -1.25
+  # 预留的最小开门角字段；当前推门结束判断没有读取此参数，修改它不会改变切换条件。
   minimum_open_angle_rad: -0.9
+  # 门把手绕门轴运动的名义轨迹时长（秒），轨迹还受实际门角约束。
   arc_duration_s: 12.0
+# 出生点 [世界 X、世界 Y、世界 Z、偏航角]，单位米和弧度；选择出生点会重置场景。
 spawns:
+  # 默认出生点。
   start: [0.0, -2.7, 0.5, 0.0]
+  # 坡道附近出生点。
   ramp: [0.8, -2.2, 0.5, 0.0]
+  # 碎石区附近出生点。
   gravel: [11.4, -0.9, 0.5, 1.5707963]
+  # 抓取台附近出生点。
   pick: [11.4, 3.25, 0.5, 1.5707963]
+  # 门附近出生点。
   door: [8.0, -1.78, 0.5, 0.0]
+  # 放置台附近出生点。
   place: [0.0, 2.75, 0.5, 1.5707963]
+# 世界坐标路径点；每点字段 name 为名称、x/y 为米、yaw 为弧度；stop: false 表示连续通过，省略则停稳。
 routes:
+  # 平地测试路径。
   flat:
     - {name: forward_1, x: 0.35, y: -2.7, yaw: 0.0, stop: false}
     - {name: forward_2, x: 0.70, y: -2.7, yaw: 0.0}
+  # 坡道入口、上下坡及出口路径。
   ramp:
     - {name: ramp_entry, x: 1.0, y: -2.2, yaw: 0.0}
     - {name: ramp_up, x: 2.25, y: -2.2, yaw: 0.0, stop: false}
     - {name: platform, x: 3.5, y: -2.2, yaw: 0.0, stop: false}
     - {name: ramp_down, x: 4.75, y: -2.2, yaw: 0.0, stop: false}
     - {name: ramp_exit, x: 6.1, y: -2.2, yaw: 0.0}
+  # 碎石入口、穿越及出口路径。
   gravel:
     - {name: gravel_entry, x: 11.4, y: -0.9, yaw: 1.5707963}
     - {name: gravel_start, x: 11.4, y: -0.1, yaw: 1.5707963, stop: false}
     - {name: gravel_middle, x: 11.4, y: 1.0, yaw: 1.5707963, stop: false}
     - {name: gravel_end, x: 11.4, y: 2.0, yaw: 1.5707963, stop: false}
     - {name: gravel_exit, x: 11.4, y: 2.7, yaw: 1.5707963}
+  # 从抓取台到放置台的路径。
   return:
     - {name: north_lane, x: 10.5, y: 3.0, yaw: 3.14159265}
     - {name: return_lane, x: 1.0, y: 3.0, yaw: 3.14159265, stop: false}
     - {name: place_dock, x: 0.0, y: 2.82, yaw: 1.5707963}
+  # 回家配置；仅最后一点作为目标使用。
   home:
     - {name: west_lane, x: -0.8, y: 2.5, yaw: -1.5707963}
     - {name: home_lane, x: -0.8, y: -2.7, yaw: -1.5707963, stop: false}
     - {name: home, x: 0.0, y: -2.7, yaw: 0.0}
+# 地形区域横向越界检查，axis 为行进轴、start/end 为区间、center 为横向中心、max_deviation 为最大偏差（米）。
 corridors:
+  # 坡道走廊范围与横向偏差限制。
   ramp: {axis: x, start: 1.5, end: 5.5, center: -2.2, max_deviation: 0.55}
+  # 碎石走廊范围与横向偏差限制。
   gravel: {axis: y, start: -0.35, end: 2.15, center: 11.4, max_deviation: 0.55}

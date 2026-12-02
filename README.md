@@ -198,11 +198,13 @@ python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper.py config.yaml
 
 ## Go2-Piper Mission Control
 
-This fork adds a multitask room, named robot I/O, an independent two-finger gripper, world-pose task planning, and a desktop control panel for the existing Go2-Piper WBC policy. See the [Chinese run guide](docs/GO2_PIPER_MISSION_CN.md) for commands, scope, and recorded results.
+This fork adds a multitask room, named robot I/O, an independent two-finger gripper, world-pose task planning, and a desktop control panel for the existing Go2-Piper WBC policy. See the [Chinese run guide](docs/go2_piper/GO2_PIPER_MISSION_CN.md) for commands, scope, and recorded results.
 
 ---
 
 ## Documentation
+
+- [Go2-Piper documentation index](docs/go2_piper/README.md)
 
 - [Environment Details, Project Structure & Key Files](docs/ENV_DETAILS.md)
 

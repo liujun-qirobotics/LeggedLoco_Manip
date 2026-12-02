@@ -34,7 +34,7 @@ software/
 ├── IsaacLab/
 │   └── _isaac_sim -> Isaac Sim 安装目录
 └── LeggedManip_Lab/
-    ├── README_REPRODUCTION_CN.md
+    ├── docs/go2_piper/README_REPRODUCTION_CN.md
     ├── activate_leggedmanip.sh       # 已有环境加载脚本
     ├── leggedmanip_constraints.txt   # 已有依赖约束
     ├── scripts/
@@ -231,7 +231,7 @@ python scripts/rsl_rl/play.py --task GO2-PIPER-WBC \
 python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper.py config_wbc.yaml
 ```
 
-不要将训练 checkpoint `model_*.pt` 当作 TorchScript 部署模型。本机已完成策略导出与原版 MuJoCo 部署；视频评估命令不表示已有独立定量报告。多任务场景与新版面板见 [运行指南](docs/GO2_PIPER_MISSION_CN.md)。
+不要将训练 checkpoint `model_*.pt` 当作 TorchScript 部署模型。本机已完成策略导出与原版 MuJoCo 部署；视频评估命令不表示已有独立定量报告。多任务场景与新版面板见 [运行指南](GO2_PIPER_MISSION_CN.md)。
 
 ## 8. 常见问题（仅出现错误时处理）
 

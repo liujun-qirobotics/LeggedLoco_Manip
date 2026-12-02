@@ -84,6 +84,7 @@ class PolicyController:
         self.marker = int(model.body_mocapid[model.body("ee_target").id])
         self.history = [np.zeros((3, n), dtype=np.float32) for n in (3, 3, 18, 18, 18, 3, 7)]
         self.command = np.r_[np.zeros(3), nominal_pose(scene_cfg["home_pose"], scene_cfg["mount_z_offset"])]
+        self.command_acceleration = np.zeros(3)
         self.action = np.zeros(18, dtype=np.float32)
         self.target = self.default.copy()
         self.finger_target = np.asarray(scene_cfg["gripper"]["initial"], dtype=float)
@@ -173,12 +174,20 @@ class PolicyController:
         desired = np.asarray(desired, dtype=float)
         if desired.shape != (10,) or not np.isfinite(desired).all():
             raise ValueError("Policy command must contain ten finite values")
-        self.command[:3] += np.clip(
-            np.clip(desired[:3], -np.array(self.cfg["velocity_limits"]), self.cfg["velocity_limits"])
-            - self.command[:3],
-            -np.array(self.cfg["acceleration_limits"]) * dt,
-            np.array(self.cfg["acceleration_limits"]) * dt,
+        target = np.clip(desired[:3], -np.asarray(self.cfg["velocity_limits"]), self.cfg["velocity_limits"])
+        acceleration = np.asarray(self.cfg["acceleration_limits"])
+        jerk = np.asarray(self.cfg.get("velocity_jerk_limits", [2.5, 2.5, 4.0]))
+        error = target - self.command[:3]
+        # Brake the acceleration before reaching the target, so changing setpoints
+        # do not cause an instantaneous acceleration reversal or velocity overshoot.
+        desired_acceleration = np.sign(error) * np.minimum(acceleration, np.sqrt(2 * jerk * np.abs(error)))
+        self.command_acceleration += np.clip(
+            desired_acceleration - self.command_acceleration, -jerk * dt, jerk * dt
         )
+        change = self.command_acceleration * dt
+        crossed = (error * (error - change) <= 0) & (np.abs(error) > 0)
+        self.command[:3] += np.where(crossed, error, change)
+        self.command_acceleration[crossed] = 0.0
         bounds = np.array(self.cfg["ee_position_limits"])
         target_xyz = np.clip(desired[3:6], bounds[:, 0], bounds[:, 1])
         delta = target_xyz - self.command[3:6]

@@ -106,7 +106,13 @@ class TaskPlanner:
             Step("grip", "Close fingers", "close"),
             Step("ee", "Lift object", "lift"),
             Step("verify_lift", "Verify physical grasp"),
+            Step("ee", "Retract arm for carrying", "carry_retract"),
         ]
+
+    def _home_steps(self):
+        target = dict(self.cfg["routes"]["home"][-1])
+        travel = dict(target, name="home_return", stop=False, heading_mode="travel")
+        return [Step("nav", "home_return", travel, "home"), Step("nav", "home_align", target, "home")]
 
     def _place_steps(self):
         return [
@@ -148,7 +154,9 @@ class TaskPlanner:
         self.task, self.phase = name, "AUTO"
         self.command = np.array(command, dtype=float).copy()
         self.command[:3] = 0.0
-        if name in self.cfg["routes"]:
+        if name == "home":
+            steps = self._home_steps()
+        elif name in self.cfg["routes"]:
             steps = self._route(name)
         elif name == "approach":
             steps = [Step("dock_object", "Approach object")]
@@ -170,7 +178,7 @@ class TaskPlanner:
                 + self._pick_steps()
                 + self._route("return")
                 + self._place_steps()
-                + self._route("home")
+                + self._home_steps()
             )
         self.pending = deque(steps)
         self.total_steps, self.finished_steps, self.progress = len(steps), 0, 0.0
@@ -210,6 +218,10 @@ class TaskPlanner:
             self.ee_bias = np.zeros(3)
             self._start_pose = mixed_to_world(self.command[3:], state.link_position, state.link_quaternion)
             self._goal_pose = self._ee_goal(step.value, state)
+            if step.value in ("retract", "carry_retract"):
+                local = world_to_mixed(*self._goal_pose, state.link_position, state.link_quaternion)
+                local[0] = max(local[0], self.cfg["ee_position_limits"][0][0] + 0.02)
+                self._goal_pose = mixed_to_world(local, state.link_position, state.link_quaternion)
             self._require_reachable(self._goal_pose, state)
         elif step.kind == "door_arc":
             self.door_start = state.door_angle
@@ -232,6 +244,11 @@ class TaskPlanner:
         self.phase = self.step.kind.upper()
         if self.step.kind == "nav":
             target = self.step.value
+            if target.get("heading_mode") == "travel":
+                delta = np.array([target["x"], target["y"]]) - state.base_position[:2]
+                target["yaw"] = (
+                    float(np.arctan2(delta[1], delta[0])) if np.linalg.norm(delta) > 0.1 else yaw(state.base_quaternion)
+                )
             distance = np.linalg.norm(state.base_position[:2] - [target["x"], target["y"]])
             self.step_timeout = max(
                 self.nav["waypoint_timeout_s"], 1.5 * distance / self.nav["minimum_expected_speed_m_s"] + 15.0
@@ -252,6 +269,8 @@ class TaskPlanner:
         q = self._horizontal(state)
         tcp = state.object_position.copy()
         forward = rotation(q).apply([1.0, 0.0, 0.0])
+        if mode == "carry_retract":
+            return state.ee_position - 0.06 * forward, state.ee_quaternion.copy()
         if mode == "door_retract":
             # After crossing the doorway the handle can be outside lateral reach;
             # retract from the actual hand, not from the distant lever.
@@ -308,7 +327,11 @@ class TaskPlanner:
         tolerance = point.get("tolerance", self.nav["position_tolerance_m"])
         yaw_tolerance = self.nav["yaw_tolerance_rad"]
         # Face long approaches; close to the point, honor the configured final heading.
-        target_yaw = np.arctan2(error[1], error[0]) if distance > 0.8 else point["yaw"]
+        target_yaw = (
+            np.arctan2(error[1], error[0])
+            if distance > 0.8 and point.get("heading_mode") != "travel"
+            else point["yaw"]
+        )
         ye = wrap(target_yaw - heading)
         self.position_error, self.yaw_error = distance, wrap(point["yaw"] - heading)
         # Once inside the goal, let the policy decelerate without repeatedly restarting
