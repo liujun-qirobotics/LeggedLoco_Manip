@@ -57,7 +57,7 @@ class ArmConfig:
 @dataclass
 class RPYConfig:
     """End-effector orientation (Euler angle) limits, in degrees."""
-    roll_range: List[float] = field(default_factory=lambda: [-30.0, 30.0])
+    roll_range: List[float] = field(default_factory=lambda: [-115.0, 115.0])
     pitch_range: List[float] = field(default_factory=lambda: [-45.0, 45.0])
     yaw_range: List[float] = field(default_factory=lambda: [0.0, 0.0])
     step: float = 5.0  # increment/decrement per key press (°)
