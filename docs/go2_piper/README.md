@@ -8,6 +8,7 @@
 | --- | --- |
 | [安装与训练复现指南](README_REPRODUCTION_CN.md) | 本机环境、安装、训练、评估、导出及原版 MuJoCo 部署步骤。 |
 | [多任务与面板运行指南](GO2_PIPER_MISSION_CN.md) | 多任务场景、面板、手自动切换、速度设置、任务流程、命令与验证记录。 |
+| [螺旋轨迹跟踪测试](HELIX_TRACKING_CN.md) | 基础场景螺旋轨迹测试、运行命令、输出与适用范围。 |
 | [官方项目中文说明](../../README_CN.md) / [英文说明](../../README.md) | 官方项目整体安装、支持的机器人和基础用法。 |
 | [环境与项目结构](../ENV_DETAILS_CN.md) / [英文版](../ENV_DETAILS.md) | 官方通用环境、目录和关键代码说明，并非 Go2-Piper 专属。 |
 | [WBC 混合坐标系](../WBC_MIXED_FRAME_CN.md) / [英文版](../WBC_MIXED_FRAME.md) | WBC 末端位置及姿态的坐标约定，适用于项目中的 WBC，不是另一套配置。 |

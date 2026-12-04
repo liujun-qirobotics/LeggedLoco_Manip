@@ -43,6 +43,9 @@ def load_configuration(path):
     for key in ("startup_s", "simulation_duration"):
         if not np.isfinite(cfg[key]) or cfg[key] <= 0:
             raise ValueError(f"{key} must be finite and positive")
+    for key in ("door_home_speed_m_s", "door_home_angular_speed_rad_s"):
+        if key in cfg and (not np.isfinite(cfg[key]) or cfg[key] <= 0):
+            raise ValueError(f"{key} must be finite and positive")
     for key in ("velocity_limits", "acceleration_limits"):
         values = np.asarray(cfg[key])
         if values.shape != (3,) or not np.isfinite(values).all() or np.any(values <= 0):
@@ -288,7 +291,8 @@ def run_loop(session, args, panel, viewer):
                         panel.sync_manual(s.manual, state.link_position[2])
             else:
                 desired = panel.manual_command(state) if panel and s.ready and s.mode == "manual" else s.manual
-            s.controller.update(desired, s.control_dt, s.data.time - s.cfg["startup_s"])
+            door_home = bool(s.planner.step and s.planner.step.kind == "door_home")
+            s.controller.update(desired, s.control_dt, s.data.time - s.cfg["startup_s"], door_home=door_home)
             s.record(state)
             if panel and s.step % 20 == 0:
                 panel.update(state, s.planner, float(s.data.time), s.ready, s.controller.command, s.mode)

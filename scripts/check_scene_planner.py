@@ -106,6 +106,23 @@ class ScenePlannerChecks(unittest.TestCase):
             c.update(np.full(10, np.nan), 0.02, 1.0)
         np.testing.assert_array_equal(target, c.target)
 
+    def test_door_release_returns_directly_home_from_lateral_limit(self):
+        p, c = TaskPlanner(self.cfg), self.controller
+        steps = p._door_steps()
+        release = next(i for i, step in enumerate(steps) if step.name == "Release handle")
+        self.assertEqual(steps[release + 1].kind, "door_home")
+        p.command = c.command.copy()
+        p.command[4] = self.cfg["ee_position_limits"][1][1]
+        p.pending = deque([steps[release + 1], Step("nav", "next", {"x": 0, "y": 0, "yaw": 0})])
+        p.total_steps = 2
+        result = p.tick(c.state(), 0.02)
+        self.assertEqual(p.phase, "DOOR_HOME")
+        np.testing.assert_allclose(result[3:], nominal_pose(self.cfg["home_pose"], self.cfg["mount_z_offset"]))
+        c.command[4] = self.cfg["ee_position_limits"][1][1]
+        before = c.command[4]
+        c.update(result, 0.02, 1.0, door_home=True)
+        self.assertAlmostEqual(before - c.command[4], self.cfg["door_home_speed_m_s"] * 0.02)
+
     def test_door_handle_presses_down_and_springs_back(self):
         model, data = self.model, self.data
         joint = model.joint("door_handle_hinge").id

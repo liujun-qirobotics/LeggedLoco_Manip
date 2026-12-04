@@ -134,7 +134,6 @@ class TaskPlanner:
             Step("handle_turn", "Track handle hinge arc"),
             Step("door_arc", "Swing door"),
             Step("grip", "Release handle", "open"),
-            Step("ee", "Retract from door", "door_retract"),
             Step("door_home", "Return arm to default"),
         ]
 
@@ -271,10 +270,6 @@ class TaskPlanner:
         forward = rotation(q).apply([1.0, 0.0, 0.0])
         if mode == "carry_retract":
             return state.ee_position - 0.06 * forward, state.ee_quaternion.copy()
-        if mode == "door_retract":
-            # After crossing the doorway the handle can be outside lateral reach;
-            # retract from the actual hand, not from the distant lever.
-            return state.ee_position - 0.04 * forward, state.ee_quaternion.copy()
         if mode in ("door_pregrasp", "door_roll_pregrasp", "door_grasp"):
             tcp = state.handle_position.copy()
             if mode in ("door_pregrasp", "door_roll_pregrasp"):

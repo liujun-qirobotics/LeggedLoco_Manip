@@ -33,6 +33,10 @@ ee_position_limits: [[0.40, 0.75], [-0.35, 0.35], [0.10, 0.80]]
 ee_speed_m_s: 0.10
 # 末端姿态指令角速度上限（弧度/秒）。
 ee_angular_speed_rad_s: 0.65
+# 松开门把手后回默认姿态时的末端位置指令速率上限（米/秒）。
+door_home_speed_m_s: 0.20
+# 松开门把手后回默认姿态时的末端姿态指令角速度上限（弧度/秒）。
+door_home_angular_speed_rad_s: 1.0
 # 底盘自动导航参数。
 navigation:
   # 各工况速度指令上限 [前后、横移、偏航]，单位 m/s、m/s、rad/s；同时受全局上限约束。

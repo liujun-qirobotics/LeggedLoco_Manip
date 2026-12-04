@@ -170,7 +170,7 @@ class PolicyController:
             self.data.qpos[self.fq].copy() if request == "hold" else np.array(self.cfg["gripper"][request], dtype=float)
         )
 
-    def update(self, desired, dt, policy_elapsed):
+    def update(self, desired, dt, policy_elapsed, door_home=False):
         desired = np.asarray(desired, dtype=float)
         if desired.shape != (10,) or not np.isfinite(desired).all():
             raise ValueError("Policy command must contain ten finite values")
@@ -191,9 +191,15 @@ class PolicyController:
         bounds = np.array(self.cfg["ee_position_limits"])
         target_xyz = np.clip(desired[3:6], bounds[:, 0], bounds[:, 1])
         delta = target_xyz - self.command[3:6]
-        self.command[3:6] += delta * min(1.0, self.cfg["ee_speed_m_s"] * dt / max(np.linalg.norm(delta), 1e-9))
+        speed = self.cfg.get("door_home_speed_m_s", self.cfg["ee_speed_m_s"]) if door_home else self.cfg["ee_speed_m_s"]
+        self.command[3:6] += delta * min(1.0, speed * dt / max(np.linalg.norm(delta), 1e-9))
         angle = np.linalg.norm((rotation(self.command[6:10]).inv() * rotation(desired[6:10])).as_rotvec())
-        fraction = min(1.0, self.cfg["ee_angular_speed_rad_s"] * dt / max(angle, 1e-9))
+        angular_speed = (
+            self.cfg.get("door_home_angular_speed_rad_s", self.cfg["ee_angular_speed_rad_s"])
+            if door_home
+            else self.cfg["ee_angular_speed_rad_s"]
+        )
+        fraction = min(1.0, angular_speed * dt / max(angle, 1e-9))
         self.command[6:10] = blend_quaternion(self.command[6:10], desired[6:10], fraction)
         # Base free-joint rotational velocity is expressed in the body frame in MuJoCo.
         qw, qx, qy, qz = self.data.qpos[self.base_q + 3 : self.base_q + 7].astype(np.float32)
