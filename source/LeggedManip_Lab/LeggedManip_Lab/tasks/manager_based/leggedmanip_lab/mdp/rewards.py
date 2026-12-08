@@ -148,6 +148,23 @@ def track_ang_vel_z_exp(
     return torch.exp(-ang_vel_error / std**2)
 
 
+def straight_yaw_rate_penalty(
+    env: ManagerBasedRLEnv,
+    command_name: str,
+    min_forward_speed: float,
+    command_tolerance: float,
+    scale_rad_s: float,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """惩罚纯前进或后退时机身偏航角速度，转向与横移任务不受该项约束。"""
+    command = env.command_manager.get_command(command_name)
+    straight = ((command[:, 0].abs() >= min_forward_speed)
+                & (command[:, 1].abs() <= command_tolerance)
+                & (command[:, 2].abs() <= command_tolerance))
+    yaw_rate = env.scene[asset_cfg.name].data.root_ang_vel_b[:, 2]
+    return straight * (yaw_rate / scale_rad_s).square()
+
+
 def base_height_tracking(
     env: ManagerBasedRLEnv,
     target_height: float,
@@ -291,6 +308,77 @@ def joint_mirror(
         torch.clamp(-env.scene["robot"].data.projected_gravity_b[:, 2], 0, 0.7) / 0.7
     )
     return reward
+
+
+def left_right_leg_symmetry(env: ManagerBasedRLEnv, command_name: str,
+                            max_forward_speed: float = 0.1,
+                            max_lateral_speed: float = 0.1,
+                            max_yaw_rate: float = 0.1,
+                            asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
+    """左右腿偏差镜像约束；仅在直行或静止时启用，不包含轮角。"""
+    asset: Articulation = env.scene[asset_cfg.name]
+    names = [f"{leg}_{part}_joint" for leg in ("FR", "FL", "RR", "RL")
+             for part in ("hip", "thigh", "calf")]
+    indices, _ = asset.find_joints(names, preserve_order=True)
+    q = (asset.data.joint_pos[:, indices] - asset.data.default_joint_pos[:, indices]).reshape(-1, 4, 3)
+    sign = q.new_tensor([-1.0, 1.0, 1.0])
+    error = ((q[:, 0] - sign * q[:, 1]).square().sum(dim=1)
+             + (q[:, 2] - sign * q[:, 3]).square().sum(dim=1)) * 0.5
+    cmd = env.command_manager.get_command(command_name)
+    eligible = ((cmd[:, 0].abs() <= max_forward_speed)
+                & (cmd[:, 1].abs() <= max_lateral_speed)
+                & (cmd[:, 2].abs() <= max_yaw_rate))
+    return error * eligible
+
+
+def rear_wheel_x_alignment(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg,
+                           command_name: str, tolerance_m: float, scale_m: float,
+                           max_lateral_speed: float, max_yaw_rate: float) -> torch.Tensor:
+    """静止或直行时惩罚两个后轮轴心在底盘 X 方向的过大间距。"""
+    robot = env.scene[asset_cfg.name]
+    right, left = asset_cfg.body_ids
+    centers = robot.data.body_link_pos_w
+    delta = quat_apply_inverse(robot.data.root_quat_w, centers[:, right] - centers[:, left])
+    excess = (delta[:, 0].abs() - tolerance_m).clamp_min(0.0)
+    velocity = env.command_manager.get_command(command_name)
+    straight = (velocity[:, 1].abs() <= max_lateral_speed) & (velocity[:, 2].abs() <= max_yaw_rate)
+    return straight * (excess / scale_m).square()
+
+
+def excessive_hip_abduction(env: ManagerBasedRLEnv, deadband_rad: float = 0.35,
+                            asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
+    """限制髋关节相对默认角的过大外展，保留自然摆动余量。"""
+    asset: Articulation = env.scene[asset_cfg.name]
+    names = [f"{leg}_hip_joint" for leg in ("FR", "FL", "RR", "RL")]
+    ids, _ = asset.find_joints(names, preserve_order=True)
+    delta = asset.data.joint_pos[:, ids] - asset.data.default_joint_pos[:, ids]
+    return torch.clamp(delta.abs() - deadband_rad, min=0.0).square().sum(dim=1)
+
+
+def wheel_axle_tilt(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg,
+                    command_name: str, pose_command_name: str,
+                    tolerance_deg: float, scale_rad: float,
+                    max_lateral_speed: float, max_yaw_rate: float,
+                    position_x_range: tuple[float, float], max_position_y: float,
+                    position_z_range: tuple[float, float]) -> torch.Tensor:
+    """惩罚常规操作且直行或静止时轮轴偏离世界水平面的角度。"""
+    robot = env.scene[asset_cfg.name]
+    quats = robot.data.body_link_quat_w[:, asset_cfg.body_ids]
+    # 轮关节轴在轮体局部为 +Y，轮子自转不改变该轴的方向。
+    local_axis = torch.zeros((*quats.shape[:-1], 3), device=quats.device, dtype=quats.dtype)
+    local_axis[..., 1] = 1.0
+    axis_w = math_utils.quat_apply(quats.reshape(-1, 4), local_axis.reshape(-1, 3))
+    axis_z = axis_w[:, 2].reshape(quats.shape[:-1]).abs().clamp(max=1.0)
+    tilt = torch.asin(axis_z)
+    tolerance = tolerance_deg * (torch.pi / 180.0)
+    penalty = ((tilt - tolerance).clamp_min(0.0) / scale_rad).square().mean(dim=1)
+    velocity = env.command_manager.get_command(command_name)
+    pose = env.command_manager.get_command(pose_command_name)
+    straight = (velocity[:, 1].abs() <= max_lateral_speed) & (velocity[:, 2].abs() <= max_yaw_rate)
+    normal = ((pose[:, 0] >= position_x_range[0]) & (pose[:, 0] <= position_x_range[1])
+              & (pose[:, 1].abs() <= max_position_y)
+              & (pose[:, 2] >= position_z_range[0]) & (pose[:, 2] <= position_z_range[1]))
+    return penalty * straight * normal
 
 
 def joint_pos_limits(

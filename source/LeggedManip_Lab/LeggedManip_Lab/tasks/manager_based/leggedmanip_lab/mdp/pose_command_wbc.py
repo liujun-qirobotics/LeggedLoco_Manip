@@ -71,6 +71,7 @@ class UniformPoseWBCCommand(CommandTerm):
         # -- commands: (x, y, z, qw, qx, qy, qz) in root frame
         self.pose_command = torch.zeros(self.num_envs, 7, device=self.device)
         self.pose_command[:, 3] = 1.0
+        self.world_horizontal = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
 
         self.pose_command_w = torch.zeros_like(self.pose_command)
         # -- metrics
@@ -133,6 +134,9 @@ class UniformPoseWBCCommand(CommandTerm):
             env_ids = torch.tensor(env_ids, device=self.device, dtype=torch.long)
         
         num_resample = len(env_ids)
+        self.world_horizontal[env_ids] = (
+            torch.rand(num_resample, device=self.device) < self.cfg.world_horizontal_probability
+        )
 
         # pos
         x_lim = torch.tensor(self.cfg.ranges.pos_x, device=self.device)
@@ -186,7 +190,14 @@ class UniformPoseWBCCommand(CommandTerm):
         else:
             self.pose_command[env_ids, 3:] = quat
     def _update_command(self):
-        pass
+        # 世界水平姿态的航向跟随机身，实时投影至 link0 指令坐标系。
+        q = self.robot.data.body_state_w[:, self.link0_idx, 3:7]
+        qw, qx, qy, qz = q.unbind(dim=-1)
+        yaw = torch.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+        zero = torch.zeros_like(yaw)
+        desired_world = quat_from_euler_xyz(zero, zero, yaw)
+        desired_link = quat_mul(quat_conjugate(q), desired_world)
+        self.pose_command[:, 3:7] = torch.where(self.world_horizontal[:, None], desired_link, self.pose_command[:, 3:7])
 
     def _set_debug_vis_impl(self, debug_vis: bool):
         # create markers if necessary for the first tome

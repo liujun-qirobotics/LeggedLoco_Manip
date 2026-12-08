@@ -164,14 +164,20 @@ class KeyboardController:
         leg_cfg: LegConfig = LegConfig(),
         arm_cfg: ArmConfig = ArmConfig(),
         rpy_cfg: RPYConfig = RPYConfig(),
+        initial_position=None,
+        auto_point_orientation: bool = True,
     ):
         self.leg_cfg    = leg_cfg
         self.arm_cfg    = arm_cfg
         self.rpy_cfg    = rpy_cfg
+        self._initial_position = list(initial_position) if initial_position is not None else None
+        self._auto_point_orientation = auto_point_orientation
 
         # State variables
         self._velocity:  List[float] = [0.0, 0.0, 0.0]
-        self._pos:       List[float] = [0.5, 0.0, 0.4, 1.0, 0.0, 0.0, 0.0]
+        self._pos:       List[float] = [0.5, 0.0, 0.45, 1.0, 0.0, 0.0, 0.0]
+        if self._initial_position is not None:
+            self._pos[:3] = self._initial_position
         self._rpy_deg:   List[float] = [0.0, 0.0, 0.0]
 
         # BUG FIX: consumed set uses chars (consistent with discard in _on_release)
@@ -217,6 +223,8 @@ class KeyboardController:
         with self._lock:
             self._velocity = [0.0, 0.0, 0.0]
             self._pos      = [0.5, 0.0, 0.4, 1.0, 0.0, 0.0, 0.0]
+            if self._initial_position is not None:
+                self._pos[:3] = self._initial_position
             self._rpy_deg  = [0.0, 0.0, 0.0]
 
     def close(self) -> None:
@@ -362,8 +370,9 @@ class KeyboardController:
 
         dz      = z - self.arm_cfg.mount_z_offset
         dist_xy = math.hypot(x, y_pos)
-        p -= math.atan2(dz, dist_xy)   # pitch compensation
-        y += math.atan2(y_pos, x)      # yaw compensation
+        if self._auto_point_orientation:
+            p -= math.atan2(dz, dist_xy)   # pitch compensation
+            y += math.atan2(y_pos, x)      # yaw compensation
 
         xyzw = Rotation.from_euler("xyz", [r, p, y]).as_quat()  # [x, y, z, w]
         qw, qx, qy, qz = xyzw[3], xyzw[0], xyzw[1], xyzw[2]

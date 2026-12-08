@@ -102,6 +102,15 @@ class Go2PiperWBCEnvCfg(LeggedManipLabEnvCfg):
 
         self.rewards.track_base_height_exp.weight = 0.25
         self.rewards.flat_orientation_l2.weight = -0.5
+        # 静止时对左右腿使用正确的镜像符号，行走时不限制摆腿。
+        self.rewards.left_right_stance = RewTerm(
+            func=mdp.left_right_leg_symmetry, weight=-0.4,
+            params={"command_name": "base_velocity"},
+        )
+        self.rewards.excessive_hip_abduction = RewTerm(
+            func=mdp.excessive_hip_abduction, weight=-2.0,
+            params={"deadband_rad": 0.35},
+        )
         self.rewards.feet_long_air.weight = -1.0
         self.rewards.air_time_variance.weight = -1.5
         # terminals

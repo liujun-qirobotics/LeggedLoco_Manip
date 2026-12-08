@@ -64,6 +64,7 @@ def args_parser():
     p.add_argument("--output", type=Path, default=ROOT / "outputs/helix_tracking", help="Output directory")
     p.add_argument("--no-realtime", action="store_true", help="Do not pace graphical simulation to real time")
     p.add_argument("--config", type=Path, default=CONFIG, help="Original Go2-Piper WBC YAML")
+    p.add_argument("--policy", type=Path, help="Override the TorchScript policy path")
     return p
 
 
@@ -208,7 +209,8 @@ def run(args):
     model = mujoco.MjModel.from_xml_path(str(resolve(cfg["xml_path"])))
     model.opt.timestep = args.physics_dt
     data = mujoco.MjData(model)
-    controller = WBC(model, data, cfg, resolve(cfg["policy_path"]))
+    policy_path = args.policy.expanduser().resolve() if args.policy else resolve(cfg["policy_path"])
+    controller = WBC(model, data, cfg, policy_path)
     # Fix heading along world +X so Eq. (44) has a reproducible world frame.
     data.qpos[controller.base_q : controller.base_q + 7] = [0, 0, 0.5, 1, 0, 0, 0]
     data.qpos[controller.qadr] = 0
@@ -259,13 +261,13 @@ def run(args):
                     base_q = data.xquat[controller.base]
                     if in_track:
                         base_error = base_start[:2] + [-args.speed * track_time, 0.0] - base[:2]
-                        base_integral = np.clip(base_integral + base_error * 0.02, -1.0, 1.0)
-                        world_velocity = np.r_[[-args.speed, 0.0] + 0.7 * base_error + 0.5 * base_integral, 0.0]
+                        base_integral = np.clip(base_integral + base_error * 0.02, -getattr(args, "integral_limit", 1.0), getattr(args, "integral_limit", 1.0))
+                        world_velocity = np.r_[[-args.speed, 0.0] + getattr(args, "base_kp", 0.7) * base_error + getattr(args, "base_ki", 0.5) * base_integral, 0.0]
                         body_velocity = rotation(base_q).inv().apply(world_velocity)
                         target[:3] = np.clip(
-                            [body_velocity[0], body_velocity[1], -1.0 * yaw(base_q)],
-                            [-0.8, -0.5, -0.8],
-                            [0.8, 0.5, 0.8],
+                            [body_velocity[0], body_velocity[1], -getattr(args, "yaw_kp", 1.0) * yaw(base_q)],
+                            -np.asarray(getattr(args, "velocity_limits", [0.8, 0.5, 0.8])),
+                            np.asarray(getattr(args, "velocity_limits", [0.8, 0.5, 0.8])),
                         )
                     else:
                         target[:3] = 0
@@ -285,7 +287,7 @@ def run(args):
                             [track_time, *target_world, *actual, *base, *raw, *mixed[:3], *target[:3], int(clipped)]
                         )
                     # A gentle preparation transition; tracking uses the instantaneous reference.
-                    blend = min(1.0, 0.02 / 0.5) if not in_track else 1.0
+                    blend = min(1.0, 0.02 / getattr(args, "prepare_smoothing", 0.5)) if not in_track else 1.0
                     command[:3] = target[:3]
                     command[3:6] += blend * (target[3:6] - command[3:6])
                     command[6:10] = target[6:10]
@@ -341,7 +343,7 @@ def run(args):
         "reference": "x=x0-v*t; y=yc+r*cos(2*pi*t/T+phase); z=zc+r*sin(2*pi*t/T+phase)",
         "measured_point": "MuJoCo end_effector body origin (not finger TCP)",
         "scene": str(resolve(cfg["xml_path"])),
-        "policy": str(resolve(cfg["policy_path"])),
+        "policy": str(policy_path),
         "origin_world_m": origin.tolist(),
         "radius_m": args.radius,
         "period_s": args.period,

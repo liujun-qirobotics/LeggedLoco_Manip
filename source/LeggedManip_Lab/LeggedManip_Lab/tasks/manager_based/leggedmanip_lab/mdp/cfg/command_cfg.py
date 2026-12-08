@@ -22,6 +22,7 @@ from isaaclab.envs.mdp.commands import (
 )
 from ..pose_command_wbc import UniformPoseWBCCommand
 from ..pose_command_b import UniformBodyPoseCommand
+from ..go2w_velocity_command import Go2WStraightVelocityCommand
 
 # -- pose
 @configclass
@@ -48,6 +49,8 @@ class UniformPoseWBCCommandCfg(UniformPoseCommandBaseCfg):
     link_name: str = "link0"
     """The name of the root body, which serves as the reference frame for the command."""
     curriculum_enabled: bool = False
+    # 部分命令保持世界水平，航向跟随机身；0 保留原有采样行为。
+    world_horizontal_probability: float = 0.0
 
 
 # -- velocity
@@ -61,3 +64,10 @@ class UniformVelocityCommandCfg(UniformVelocityCommandBaseCfg):
     limit_ranges: UniformVelocityCommandBaseCfg.Ranges = None  # type: ignore
     """The range limit """
     curriculum_enabled: bool = False
+
+
+@configclass
+class Go2WStraightVelocityCommandCfg(UniformVelocityCommandCfg):
+    class_type: type = Go2WStraightVelocityCommand
+    # 非站立样本中改为纯前后直行的比例。
+    straight_probability: float = 0.5

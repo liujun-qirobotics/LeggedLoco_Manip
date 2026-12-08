@@ -1,0 +1,53 @@
+# 新默认关节角对应的策略。请在部署时通过 --policy 指定本次训练导出的 policy.pt。
+# PROJECT_ROOT_DIR 指当前项目根目录。
+policy_path: "{PROJECT_ROOT_DIR}/logs/rsl_rl/go2w_piper_wbc/请指定新策略/exported/policy.pt"
+# 基础平地场景；CURRENT_ROOT_DIR 指项目的 mujoco 目录。
+xml_path: "{CURRENT_ROOT_DIR}/robots/go2w_piper/scene.xml"
+# 默认仿真最长时间（秒）；键盘入口支持 --duration 覆盖。
+simulation_duration: 600.0
+# 物理步长（秒）与控制抽取；0.005×4=0.02 秒，即 50 Hz。
+simulation_dt: 0.005
+control_decimation: 4
+# 启动时保持默认关节 PD 的仿真时间（秒）。
+startup_s: 3.0
+# 启动站姿关节角，顺序同 default_angles；后大腿 1.0 rad 用于平稳落地。
+startup_angles: [0.0, 0.8, -1.5, 0.0, 0.8, -1.5, 0.0, 1.0, -1.5, 0.0, 1.0, -1.5, 0, 0, 0, 0, 0.08726646, 0]
+# 策略接管时关节目标从启动站姿平滑过渡的时间，秒。
+startup_blend_s: 0.5
+# 初始底盘世界位置 XYZ（米）。
+spawn_position: [0.0, 0.0, 0.42]
+# 策略三帧历史、动作维度；关节顺序由代码按名称映射。
+num_hist: 3
+num_actions: 22
+# 关节默认位置：FR、FL、RR、RL 各 hip/thigh/calf，随后 Piper 1–6（弧度）。
+default_angles: [0.0, 0.8, -1.5, 0.0, 0.8, -1.5, 0.0, 0.8, -1.5, 0.0, 0.8, -1.5, 0, 0, 0, 0, 0, 0]
+# 腿及机械臂 PD 比例和阻尼，顺序同 default_angles。
+kps: [30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 50, 50, 80, 30, 30, 20]
+kds: [0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 0.6, 3, 2, 3, 3, 2.5, 1]
+# 腿臂动作经过 0.25 倍缩放并加上默认关节角；与训练配置一致。
+position_action_scale: 0.25
+# 四轮速度目标 = 策略对应动作 × 此值（rad/s）。
+wheel_action_scale: 8.0
+# 轮速度 PD 阻尼、驱动力矩上限（N·m）和目标速度上限（rad/s）。
+wheel_kd: 1.0
+wheel_effort_limit: 23.7
+wheel_speed_limit: 30.1
+# 机身角速度和关节速度观测的缩放。
+base_ang_vel_scale: 0.2
+joint_vel_scale: 0.05
+# 手动命令速度上限 [前后、横移、偏航]，单位 m/s、m/s、rad/s。
+manual_velocity_limits: [1.0, 0.6, 1.0]
+# 手动速度按键增量斜率；松开按键保持当前速度，R 清零。
+manual_accel: 0.5
+# 末端混合坐标范围：link0 局部 X/Y 与世界 Z（米）。
+ee_position_limits: [[0.4, 0.7], [-0.35, 0.35], [0.1, 0.8]]
+# 键盘姿态偏移角范围：roll、pitch、yaw（度）；自动朝向会叠加位置相关偏移。
+manual_rpy_offsets_deg: [[-45, 60], [-45, 45], [-30, 30]]
+# 默认末端混合位置 XYZ（米）。
+home_pose: [0.2, 0.0, 0.4]
+# 原键盘控制器用于计算默认末端朝向的固定安装高度（米）。
+mount_z_offset: 0.45
+# 键盘末端姿态的水平参考世界，偏航跟随机身；实时换算到 WBC 的 link0 坐标系。
+manual_orientation_world: true
+# 手动控制初始和 R 复位的末端目标：link0 的 X/Y 与世界 Z（米）。
+manual_home_position: [0.55, 0.0, 0.55]

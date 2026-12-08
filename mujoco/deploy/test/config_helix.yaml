@@ -1,0 +1,38 @@
+# 选择机器人，支持 go2w_piper 或 go2_piper。
+robot: go2w_piper
+
+# 各机器人的部署配置与 TorchScript 策略。路径以本文件所在目录为基准。
+robots:
+  go2w_piper:
+    deploy_config: ../deploy_mujoco/go2w_piper/config_wbc_wheel_level.yaml
+    policy: ../../../logs/rsl_rl/go2w_piper_wbc/2026-12-07_13-51-34_wheel_level_3deg/exported/policy.pt
+    output: ../../../outputs/go2w_piper_helix
+  go2_piper:
+    deploy_config: ../deploy_mujoco/go2_piper/config_wbc.yaml
+    policy: ../policy/go2_piper/wbc/policy.pt
+    output: ../../../outputs/go2_piper_helix
+
+# 目标轨迹 x=x0-speed*t，y=yc+radius*cos，z=zc+radius*sin。
+trajectory:
+  radius: 0.15          # 螺旋半径，米。
+  period: 5.0           # 每圈周期，秒。
+  speed: 0.2            # 沿世界坐标 -X 方向的速度，米/秒。
+  duration: 25.0        # 记录时长，秒。
+  center: [0.55, 0.0, 0.50]  # X/Y 相对起始底盘，Z 为世界高度，米。
+  phase: 0.0            # 初始相位，弧度。
+
+simulation:
+  warmup: 3.0           # 关节 PD 启动时间，秒。
+  prepare: 5.0          # 末端接近螺旋起点的时间，秒。
+  physics_dt: 0.002     # 物理步长，秒，必须能整除 0.02 秒控制周期。
+  headless: false       # true 为无窗口运行。
+  realtime: true        # 图形窗口按实时速度运行；无窗口时不限制。
+
+# 底盘沿螺旋参考方向运动时的反馈参数。
+base_control:
+  kp: 0.7               # 位置误差比例增益。
+  ki: 0.5               # 位置误差积分增益。
+  integral_limit: 1.0   # X/Y 积分限幅，米·秒。
+  yaw_kp: 1.0           # 世界零航向误差比例增益。
+  velocity_limits: [0.8, 0.5, 0.8]  # 机身 X/Y 和偏航速度上限。
+  prepare_smoothing: 0.5  # 准备阶段末端目标平滑时间常数，秒。

@@ -209,6 +209,7 @@ python mujoco/deploy/deploy_mujoco/go2_piper/go2_piper.py config.yaml
 ## 文档
 
 - [Go2-Piper 文档与配置索引](docs/go2_piper/README.md)
+- [Go2-W + Piper 训练环境（实验）](docs/go2w_piper/README.md)
 - [环境参数、项目结构与关键文件说明](docs/ENV_DETAILS_CN.md)
 
 
