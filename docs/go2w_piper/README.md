@@ -1,76 +1,67 @@
-# Go2-W + Piper 全身控制训练
+# Go2-W + Piper 训练
 
-本目录对应新的 Go2-W 四驱轮足底盘与 Piper 机械臂组合训练任务。它独立于现有 Go2-Piper WBC、多任务场景和 MuJoCo 螺旋测试；当前已建立 Isaac Lab 训练环境，并新增 [MuJoCo 基础部署与螺旋测试](MUJOCO_DEPLOY_CN.md)；策略质量和 MuJoCo 效果需要使用者自行验证，尚未实现实机部署。
+本目录介绍 Go2-W 四驱轮足底盘与 Piper 机械臂的 Isaac Lab 全身控制（WBC）训练。机器人使用本项目组合模型；MuJoCo 平地部署和键盘控制见 [部署说明](MUJOCO_DEPLOY_CN.md)。本任务与 Go2-Piper 多任务场景和规划器独立。
 
-## 模型来源与假设
+## 与源仓库 Go2-Piper WBC 的主要区别
 
-- 底盘 URDF 与轮子网格来自宇树官方 [unitree_ros 的 go2w_description](https://github.com/unitreerobotics/unitree_ros/tree/master/robots/go2w_description)，下载时版本 `de7f712acbe0b9dde77ca4e1c35183396c2a9b82`。原包声明 BSD，保留于 `go2w_package.xml`；原始 URDF 保留为 `go2w_official.urdf`。
-- 机械臂、夹爪固定网格、关节和质量信息来自本项目现有 `mujoco/robots/go2_piper/go2piper.xml` 与其资源；安装姿态沿用该模型：机械臂 link0 在底盘 base 的 `(0, 0, 0.06) m`。这是仿真组合假设，不代表已核实实物支架。
-- 组合 URDF 由 `scripts/tools/build_go2w_piper_urdf.py` 生成；通过 Isaac Lab URDF 转换得到相对引用的 USD。合并固定关节时保留 `link0` 和 `end_effector`，供现有 WBC 目标和奖励使用。机械臂网格路径相对于项目存储，不依赖本机其他工程。
-- 四个轮关节沿用官方模型的连续关节与碰撞几何。轮电机的阻尼、延迟、动作范围与起始高度是初始仿真参数，需要根据实际底盘和训练结果调整；**不可直接用于实机控制**。
+| 项目 | Go2-W + Piper 的实现 |
+| --- | --- |
+| 机器人和任务 | 新增 Go2-W 底盘、Piper 组合 URDF/USD，以及 `GO2W-PIPER-WBC` / `GO2W-PIPER-WBC-Play` 任务。Piper link0 相对底盘安装高度为 0.06 m。 |
+| 动作与观测 | 22 维动作：12 个腿关节位置、6 个机械臂关节位置、4 个轮速；策略为三帧 234 维观测，包含四轮速度，不输入连续轮角度。 |
+| 运动目标 | 保留底盘速度与末端位姿的 WBC 跟踪，增加纯前后、纯横移、纯偏航与混合指令采样；另有直行零偏航和左右轮目标速度差、纯横移进展及转向平移等约束。 |
+| 轮足站姿 | 髋 Roll 默认 0、四个大腿默认 0.8 rad、小腿默认 −1.5 rad；常规站立/直行下约束站高、左右轮前后对齐和轮轴侧倾。 |
+| 低位操作 | 低位且近静止时惩罚前小腿接触和过低机身高度；Piper joint1、2、3、6 支持分关节扩展动作范围。 |
+| 轮子奖励 | 停用不适合直接用于滚轮的原足端滑动、腾空时间和轮角镜像奖励；当前没有启用固定侧移抬腿顺序奖励。 |
 
-## 训练任务与动作
+动作位置尺度为 0.25，轮速尺度为 8.0；常规腿、轮原始动作限幅为 ±8。扩展机械臂动作范围由 `--go2w_arm_limits` 启用，不改变腿和轮的限幅。底盘速度指令中站立、纯 X、纯 Y、纯偏航、混合分别约占 20%、25%、25%、15%、15%；纯 Y 样本中负方向比例为 65%。详细参数以 [训练配置](../../source/LeggedManip_Lab/LeggedManip_Lab/tasks/manager_based/leggedmanip_lab/config/go2w_piper/wbc_env_cfg.py) 为准。
 
-- 训练任务：`GO2W-PIPER-WBC`。
-- 播放任务：`GO2W-PIPER-WBC-Play`。
-- PPO 配置继承原 Go2-Piper WBC，实验日志独立保存在 `logs/rsl_rl/go2w_piper_wbc/`。
-- 策略动作共 22 维：12 个腿关节和 6 个机械臂关节的目标位置，再加 4 个轮关节目标速度；腿臂动作比例为 0.25，轮速动作为 `8.0 rad/s × action`，均在对应执行器中受限。
-- 策略观测包含 18 个腿臂关节位置、22 个关节速度（包括四个轮速）、22 个上一步动作和原有的机身、目标指令历史，共 234 维。连续轮关节角度不作为位置观测。
-- 停用足式步行的空中时间、滑动惩罚和包含轮角度的旧镜像项。新增仅针对 12 个腿关节的左右镜像约束：Go2-W 在静止或直行时启用，横移和转向时关闭；Go2-W 停用原 0.35 rad 髋外展死区，新增世界坐标下轮轴侧倾惩罚。
-- Go2-W 训练继承 Go2-Piper 的位置范围。环境重置时，位置课程函数将当前范围设为 `limit_ranges`，生效值为局部 X `[0.45, 0.70]`、局部 Y `[-0.35, 0.35]` 和世界 Z `[0.10, 0.80]`（米）。旧训练记录中的较窄 `ranges` 是重置前的配置。两种底盘采用相同的世界目标高度，轮式底盘的站高奖励单独设为 0.35 m。
-- Go2-W 一半末端指令要求夹爪水平、偏航跟随机身，底盘水平奖励权重为 `-2.0`。新增的 `rear_wheel_x_alignment` 比较右后与左后轮轴心在底盘 X 方向的位置。站立或直行时对间距超过 3 cm 的部分施加平方惩罚，侧向指令超过 0.10 m/s 或偏航指令超过 0.10 rad/s 时关闭。
+末端目标 X、Y 是 link0 坐标，Z 是世界高度。当前训练的最终位置采样范围为 X `0.40～0.70 m`、Y `−0.35～0.35 m`、Z `0.10～0.80 m`；课程未启用时，重置过程将采样范围设为 `limit_ranges`，初始 `ranges` 不是长期采样范围。约一半姿态为世界水平，其他为位置相关的随机姿态。部署键盘允许的范围可以更宽，但不代表训练已覆盖所有这些位姿。
 
-## 纯直行偏航角速度惩罚
+## 从头训练
 
-纯前进或后退时，当前向速度指令绝对值不小于 0.05 m/s、横向与偏航角速度指令绝对值均不超过 0.001 时，额外惩罚实际机身偏航角速度，惩罚为 -0.5 × (实际偏航角速度 / 0.10 rad/s)²。横移、转向和站立时不启用，原始角速度跟踪奖励保持原值。TensorBoard 的 `Metrics/base_velocity/straight_yaw_abs_mean_rad_s` 为触发时的平均绝对偏航角速度，`straight_yaw_gated_samples` 为样本数。样本数为零时，平均值为零不代表偏航误差已消除。
-
-## 四轮侧倾训练配置
-
-Go2-W 的四个髋 Roll 默认角为 0 rad，前后大腿默认角均为 0.8 rad，小腿为 -1.5 rad。训练速度命令中约 20% 为站立，另外约 40% 为纯前后直行，其余为原有随机速度。直行、倒退或静止且横向速度指令不超过 0.10 m/s、偏航角速度指令不超过 0.10 rad/s 时，若末端目标局部 X 为 0.45～0.70 m、局部 Y 为 ±0.20 m、世界 Z 为 0.35～0.65 m，则轮轴相对世界水平面的侧倾超过 3° 的部分会受到惩罚。前轮单独计算，权重 -2.0，后轮权重 -0.25，两项尺度均为 0.1 rad。横移、转向或末端目标超出上述范围时该项关闭。
-
-TensorBoard 的 Metrics/base_velocity/front_tilt_gate_fraction 表示奖励门控生效的步数占比；front_tilt_gated_samples 是参与统计的样本数，FR/FL_tilt_mean_deg 是门控生效时对应前轮侧倾绝对值平均角度，FR/FL_tilt_over_3deg_fraction 是超过 3° 的步数占比。如果参与样本数为 0，角度和比例显示为 0，不应解读为姿态达标。
-
-新策略部署应使用 `config_wbc_wheel_level.yaml` 并通过 `--policy` 指定新导出的权重。原 `config_wbc.yaml` 保留旧策略对应的默认角。
-
-## 运行
+不需要旧 checkpoint、`--resume` 或旧策略参考。建议以 **4096 环境、15000 次迭代**为初始预算，并从 8000、10000 次迭代开始查看中间 checkpoint；效果已满足需求时可以停止。该预算是起点，不是从头训练收敛的保证：已有的长训练是在旧策略基础上续训，不能把它的迭代数直接等同于从零训练。
 
 ```bash
 cd /home/ub/software/LeggedManip_Lab
 source ./activate_leggedmanip.sh
 
-# 检查关节数量、四个轮速响应和前向位移
-python scripts/checks/check_go2w_piper.py --headless --device cuda:0
-
-# 静态对比 URDF 与 MuJoCo 的轮中心、关节轴、限位和质量
-python scripts/checks/compare_go2w_mujoco_urdf.py
-
-# 检查 Isaac USD 轮中心、碰撞、关节和合并质量（环境需提供 pxr）
-python scripts/checks/inspect_go2w_usd.py
-
-# 小规模功能检查；输出 checkpoint 尚未训练到可用
-python scripts/rsl_rl/train.py --headless --task GO2W-PIPER-WBC \
-  --num_envs 16 --max_iterations 5 --device cuda:0 --seed 42
-
-# 正式训练示例：环境数量和迭代数按显存、训练指标自行调整
-python scripts/rsl_rl/train.py --headless --task GO2W-PIPER-WBC \
-  --num_envs 1024 --max_iterations 10000 --device cuda:0 --seed 42
-
-# 用训练生成的 checkpoint 播放，将路径替换为实际模型文件
-python scripts/rsl_rl/play.py --task GO2W-PIPER-WBC-Play \
-  --num_envs 1 --device cuda:0 --checkpoint /绝对路径/model_迭代号.pt
+python scripts/rsl_rl/train.py \
+  --headless \
+  --task GO2W-PIPER-WBC \
+  --num_envs 4096 \
+  --max_iterations 15000 \
+  --device cuda:0 \
+  --seed 42 \
+  --run_name scratch_arm_limits \
+  --go2w_arm_limits \
+  --arm_learning_rate 0.0003
 ```
 
-旧 Go2-Piper 的模型输入输出为 18 维动作，新任务为 22 维，**不能直接使用旧 checkpoint**。训练时需观察底盘高度、机身姿态、轮速、速度跟踪、末端误差和回合时长；小规模功能检查通过不代表完成训练或能适用于真实硬件。
+从头训练直接使用完整分关节范围，**不使用旧策略行为保持或镜像教师**。先检查正负 Y、yaw、站立、前后直行、低位末端位置/姿态与前小腿接触，再选择 checkpoint；平均奖励不能单独证明低位抓取已经收敛。
 
-## 重新生成 USD
-
-先在项目根目录执行 `python scripts/tools/build_go2w_piper_urdf.py`，再在当前 Isaac Lab 环境运行：
+日志和 checkpoint 位于 `logs/rsl_rl/go2w_piper_wbc/<时间>_scratch_arm_limits/`。需要可视化时运行：
 
 ```bash
-python /home/ub/software/IsaacLab/scripts/tools/convert_urdf.py \
-  source/LeggedManip_Lab/LeggedManip_Lab/assets/go2w_piper/go2w_piper.urdf \
-  source/LeggedManip_Lab/LeggedManip_Lab/assets/go2w_piper/go2w_piper.usd \
-  --headless --merge-joints --joint-target-type none --joint-stiffness 0 --joint-damping 0
+tensorboard --logdir logs/rsl_rl/go2w_piper_wbc --port 6006
 ```
 
-转换器可能生成与当前机器路径相关的 `config.yaml`、`.asset_hash`，它们不是训练配置；USD 和 `configuration/` 需一同保留。重新生成后应再次运行轮驱动检查并核对关节与末端坐标。
+重点关注 `Metrics/ee_pose/position_error`、`orientation_error`、`Metrics/base_velocity/lateral_positive/negative_*`、`yaw_positive/negative_*`、`Episode_Reward/low_target_calf_contact` 和 `ArmActionLimit/expanded_fraction`。这些是训练采样下的汇总统计，侧移速度和低位接触仍需在固定目标下单独测试。
+
+## Play 与导出
+
+```bash
+python scripts/rsl_rl/play.py \
+  --task GO2W-PIPER-WBC-Play --num_envs 1 --device cuda:0 \
+  --checkpoint /绝对路径/model_迭代号.pt --go2w_arm_limits
+```
+
+Play 会在 checkpoint 同级的 `exported/` 中生成 `policy.pt` 和 ONNX。该参数使 Play 使用与训练一致的分关节限幅；旧的 ±8 策略不要使用该参数。从头训练的扩展比例固定为 1；渐进扩展期的旧续训 checkpoint 则需要使用对应的 `--arm_ramp_fraction`。
+
+## 模型与配置位置
+
+- Isaac Lab 机器人：`source/LeggedManip_Lab/LeggedManip_Lab/assets/go2w_piper/`；MuJoCo 机器人：`mujoco/robots/go2w_piper/`。
+- 底盘来源：[unitree_ros Go2-W 模型](https://github.com/unitreerobotics/unitree_ros/tree/master/robots/go2w_description)；MuJoCo 底盘基础模型来自 [unitree_mujoco](https://github.com/unitreerobotics/unitree_mujoco/tree/main/unitree_robots/go2w)，机械臂来自项目已有 Piper 模型。
+- 奖励与采样：`mdp/rewards.py`、`mdp/go2w_velocity_command.py`；分关节限幅：`config/go2w_piper/agents/arm_action_limits.py`。
+- `scripts/tools/build_go2w_piper_urdf.py` 和 `build_go2w_piper_mjcf.py` 用于生成组合模型；重新生成 USD 后应同时保留其 `configuration/` 依赖目录。
+
+当前结论限于仿真；模型安装、轮驱动与接触参数尚需针对实机核对。

@@ -18,6 +18,7 @@ from isaaclab.envs.mdp import *  # noqa: F401, F403
 from isaaclab_tasks.manager_based.locomotion.velocity.mdp import *  # noqa: F401, F403
 
 from .rewards import *  # noqa: F401, F403
+from .go2w_terminations import sustained_low_stance  # noqa: F401
 from .cfg import command_cfg  # noqa: F401
 from .events import randomize_rigid_body_inertia  # noqa: F401
 from .curriculums import *  # noqa: F401, F403

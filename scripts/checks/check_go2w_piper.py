@@ -27,9 +27,17 @@ try:
         (0.45, 0.70), (-0.35, 0.35), (0.10, 0.80)
     ), f'重置后末端采样范围异常: {pose_ranges}'
     assert 'rear_wheel_x_alignment' in env.reward_manager.active_terms
+    assert 'front_wheel_x_alignment' in env.reward_manager.active_terms
+    assert 'wheel_x_stance' in env.reward_manager.active_terms
+    assert 'normal_stance_height' in env.reward_manager.active_terms
     assert 'wheel_axle_tilt' in env.reward_manager.active_terms
     assert 'front_wheel_axle_tilt' in env.reward_manager.active_terms
     assert 'straight_yaw_rate' in env.reward_manager.active_terms
+    assert 'straight_yaw_precision' in env.reward_manager.active_terms
+    assert 'straight_wheel_target_difference' in env.reward_manager.active_terms
+    assert 'pure_lateral_velocity' in env.reward_manager.active_terms
+    assert 'pure_yaw_velocity' in env.reward_manager.active_terms
+    assert 'lateral_alternating_step' in env.reward_manager.active_terms
     robot = env.scene['robot']
     leg_names = [f'{leg}_{part}_joint' for leg in ('FR', 'FL', 'RR', 'RL')
                  for part in ('hip', 'thigh', 'calf')]

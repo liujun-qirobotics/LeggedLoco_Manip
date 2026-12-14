@@ -22,7 +22,7 @@ import torch
 import isaaclab.utils.math as math_utils
 
 from isaaclab.assets import Articulation, RigidObject
-from isaaclab.managers import SceneEntityCfg
+from isaaclab.managers import SceneEntityCfg, ManagerTermBase
 from isaaclab.sensors import ContactSensor
 from isaaclab.utils.math import (
     combine_frame_transforms,
@@ -154,6 +154,7 @@ def straight_yaw_rate_penalty(
     min_forward_speed: float,
     command_tolerance: float,
     scale_rad_s: float,
+    max_penalty: float = float('inf'),
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ) -> torch.Tensor:
     """惩罚纯前进或后退时机身偏航角速度，转向与横移任务不受该项约束。"""
@@ -162,7 +163,176 @@ def straight_yaw_rate_penalty(
                 & (command[:, 1].abs() <= command_tolerance)
                 & (command[:, 2].abs() <= command_tolerance))
     yaw_rate = env.scene[asset_cfg.name].data.root_ang_vel_b[:, 2]
-    return straight * (yaw_rate / scale_rad_s).square()
+    # 平滑有界：常见误差仍有区分度，较大瞬态不会产生无上限惩罚。
+    squared = (yaw_rate / scale_rad_s).square()
+    penalty = squared if max_penalty == float('inf') else max_penalty * squared / (max_penalty + squared)
+    return straight * penalty
+
+
+def straight_wheel_target_difference(env, command_name, action_name, min_forward_speed,
+                                     command_tolerance, tolerance_rad_s, scale_rad_s, max_penalty):
+    """纯前后行驶时软约束同轴左右轮的目标速度差，允许小幅差速修正。"""
+    command = env.command_manager.get_command(command_name)
+    straight = ((command[:, 0].abs() >= min_forward_speed)
+                & (command[:, 1].abs() <= command_tolerance)
+                & (command[:, 2].abs() <= command_tolerance))
+    # 经过动作缩放的目标轮速，顺序由 wheel_vel 配置保证为 FR、FL、RR、RL。
+    targets = env.action_manager.get_term(action_name).processed_actions
+    pair_diffs = torch.stack((targets[:, 0] - targets[:, 1], targets[:, 2] - targets[:, 3]), dim=1)
+    excess = (pair_diffs.abs() - tolerance_rad_s).clamp_min(0.0) / scale_rad_s
+    squared = excess.square()
+    return (max_penalty * squared / (max_penalty + squared)).mean(dim=1) * straight
+
+
+def straight_yaw_precision_penalty(env, command_name, min_forward_speed, command_tolerance,
+                                   scale_rad_s, asset_cfg=SceneEntityCfg('robot')):
+    """纯前后直行时细化零偏航角速度附近的误差，输出平滑限制在 [0, 1)。"""
+    command = env.command_manager.get_command(command_name)
+    straight = ((command[:, 0].abs() >= min_forward_speed)
+                & (command[:, 1].abs() <= command_tolerance)
+                & (command[:, 2].abs() <= command_tolerance))
+    error = (env.scene[asset_cfg.name].data.root_ang_vel_b[:, 2] - command[:, 2]) / scale_rad_s
+    squared = error.square()
+    return squared / (1.0 + squared) * straight
+
+
+def pure_axis_velocity_tracking(env, command_name, axis, min_command, other_tolerance,
+                                std, asset_cfg=SceneEntityCfg('robot')):
+    """仅在纯横移或纯转向时提高该轴速度跟踪精度；保持奖励有界。"""
+    command = env.command_manager.get_command(command_name)
+    if axis == 'lateral':
+        target = command[:, 1]
+        actual = env.scene[asset_cfg.name].data.root_lin_vel_b[:, 1]
+        eligible = ((target.abs() >= min_command) & (command[:, 0].abs() <= other_tolerance)
+                    & (command[:, 2].abs() <= other_tolerance))
+    elif axis == 'yaw':
+        target = command[:, 2]
+        actual = env.scene[asset_cfg.name].data.root_ang_vel_b[:, 2]
+        eligible = ((target.abs() >= min_command) & (command[:, 0].abs() <= other_tolerance)
+                    & (command[:, 1].abs() <= other_tolerance))
+    else:
+        raise ValueError(f'不支持的纯速度轴: {axis}')
+    return torch.exp(-((actual - target) / std).square()) * eligible
+
+
+class lateral_alternating_step(ManagerTermBase):
+    """纯横移时奖励有效落足和交替；小额探索奖励不依赖已有侧移速度。"""
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        self.last_side = torch.zeros(env.num_envs, dtype=torch.int8, device=env.device)
+
+    def reset(self, env_ids=None):
+        if env_ids is None:
+            self.last_side.zero_()
+        else:
+            self.last_side[env_ids] = 0
+
+    def __call__(self, env, command_name, sensor_cfg, min_command, other_tolerance,
+                 min_air_s, max_air_s, min_progress_m_s, min_support,
+                 asset_cfg=SceneEntityCfg('robot')):
+        command = env.command_manager.get_command(command_name)
+        eligible = ((command[:, 1].abs() >= min_command)
+                    & (command[:, 0].abs() <= other_tolerance)
+                    & (command[:, 2].abs() <= other_tolerance))
+        sensor = env.scene.sensors[sensor_cfg.name]
+        ids = sensor_cfg.body_ids  # FR、FL、RR、RL，训练配置固定顺序。
+        first = sensor.compute_first_contact(env.step_dt)[:, ids]
+        air = sensor.data.last_air_time[:, ids]
+        valid = first & (air >= min_air_s) & (air <= max_air_s)
+        contact = sensor.data.current_contact_time[:, ids] > 0.0
+        support = contact.sum(dim=1) >= min_support
+        right = valid[:, 0] | valid[:, 2]
+        left = valid[:, 1] | valid[:, 3]
+        # 单侧轮组或对角轮组均可形成交替；三轮/四轮同时落地不计。
+        diag_a = valid[:, 0] & valid[:, 3] & ~valid[:, 1] & ~valid[:, 2]
+        diag_b = valid[:, 1] & valid[:, 2] & ~valid[:, 0] & ~valid[:, 3]
+        side = torch.where(right & ~left, 1, torch.where(left & ~right, 2,
+                           torch.where(diag_a, 3, torch.where(diag_b, 4, 0)))).to(torch.int8)
+        progress = env.scene[asset_cfg.name].data.root_lin_vel_b[:, 1] * command[:, 1].sign()
+        progress_ratio = (progress / command[:, 1].abs().clamp_min(min_command)).clamp(0.0, 1.0)
+        valid_event = eligible & support & (side != 0)
+        alternated = valid_event & (((self.last_side == 1) & (side == 2))
+                                    | ((self.last_side == 2) & (side == 1))
+                                    | ((self.last_side == 3) & (side == 4))
+                                    | ((self.last_side == 4) & (side == 3)))
+        # 单次合格落足获得少量探索信号；交替且沿指令移动获得主要奖励。
+        # 不再用速度硬门槛，否则还不会侧移的策略很难获得抬腿学习信号。
+        # 与 /dt 配合，使事件奖励不随控制频率改变。
+        moving = (progress / max(min_progress_m_s, 1.0e-6)).clamp(0.0, 1.0)
+        result = (0.2 * valid_event + alternated * (0.2 + 0.8 * moving) * progress_ratio) / env.step_dt
+        self.last_side = torch.where(~eligible, torch.zeros_like(self.last_side),
+                                     torch.where(valid_event, side, self.last_side))
+        return result
+
+
+def pure_yaw_error_penalty(env, command_name, min_command, other_tolerance, scale_rad_s,
+                           asset_cfg=SceneEntityCfg('robot')):
+    """纯转向角速度误差的平滑无死区代价。"""
+    command = env.command_manager.get_command(command_name)
+    eligible = ((command[:, 2].abs() >= min_command)
+                & (command[:, 0].abs() <= other_tolerance)
+                & (command[:, 1].abs() <= other_tolerance))
+    error = (env.scene[asset_cfg.name].data.root_ang_vel_b[:, 2] - command[:, 2]) / scale_rad_s
+    return (torch.sqrt(1.0 + error.square()) - 1.0) * eligible
+
+
+def pure_yaw_translation_penalty(env, command_name, min_command, other_tolerance, scale_m_s,
+                                 asset_cfg=SceneEntityCfg('robot')):
+    """纯原地转向时抑制附带的底盘平移，不约束轮速。"""
+    command = env.command_manager.get_command(command_name)
+    eligible = ((command[:, 2].abs() >= min_command)
+                & (command[:, 0].abs() <= other_tolerance)
+                & (command[:, 1].abs() <= other_tolerance))
+    velocity = env.scene[asset_cfg.name].data.root_lin_vel_b[:, :2]
+    # 平滑且不会在较大漂移时饱和，避免前移较多与更大漂移几乎无差别。
+    return 2.0 * (torch.sqrt(1.0 + velocity.square().sum(dim=1) / scale_m_s**2) - 1.0) * eligible
+
+
+def pure_lateral_progress(env, command_name, min_command, other_tolerance, speed_scale,
+                          asset_cfg=SceneEntityCfg('robot')):
+    """纯侧移时提供连续、有界的指令方向进展信号；超速仍由速度误差项处理。"""
+    command = env.command_manager.get_command(command_name)
+    eligible = ((command[:, 1].abs() >= min_command)
+                & (command[:, 0].abs() <= other_tolerance)
+                & (command[:, 2].abs() <= other_tolerance))
+    progress = env.scene[asset_cfg.name].data.root_lin_vel_b[:, 1] * command[:, 1].sign()
+    return torch.tanh(progress / speed_scale) * eligible
+
+
+def low_target_calf_contact(env, command_name, pose_command_name, max_target_z, max_planar_speed,
+                            max_yaw_rate, force_threshold, sensor_cfg):
+    """低位操作时惩罚前小腿持续接触；门控不影响常规站立及行走。"""
+    velocity = env.command_manager.get_command(command_name)
+    pose = env.command_manager.get_command(pose_command_name)
+    eligible = ((pose[:, 2] < max_target_z) & (torch.linalg.vector_norm(velocity[:, :2], dim=1) <= max_planar_speed)
+                & (velocity[:, 2].abs() <= max_yaw_rate))
+    forces = env.scene.sensors[sensor_cfg.name].data.net_forces_w[:, sensor_cfg.body_ids].norm(dim=-1)
+    return (forces > force_threshold).float().sum(dim=-1) * eligible
+
+
+def low_target_base_height(env, command_name, pose_command_name, max_target_z, max_planar_speed,
+                           max_yaw_rate, min_height, scale, asset_cfg=SceneEntityCfg('robot')):
+    """低位操作允许屈腿，但持续过低时施加平滑代价。"""
+    velocity = env.command_manager.get_command(command_name)
+    pose = env.command_manager.get_command(pose_command_name)
+    eligible = ((pose[:, 2] < max_target_z) & (torch.linalg.vector_norm(velocity[:, :2], dim=1) <= max_planar_speed)
+                & (velocity[:, 2].abs() <= max_yaw_rate))
+    height = env.scene[asset_cfg.name].data.root_pos_w[:, 2] - env.scene.env_origins[:, 2]
+    excess = (min_height - height).clamp_min(0.0) / scale
+    return (torch.sqrt(1.0 + excess.square()) - 1.0) * eligible
+
+
+def maneuver_hip_excess(env, command_name, min_command, tolerance_rad, scale_rad,
+                        asset_cfg=SceneEntityCfg('robot')):
+    """侧移或转向时柔性限制持续过大髋角，保留死区用于自然摆腿。"""
+    command = env.command_manager.get_command(command_name)
+    eligible = (command[:, 1].abs() >= min_command) | (command[:, 2].abs() >= min_command)
+    robot = env.scene[asset_cfg.name]
+    delta = (robot.data.joint_pos[:, asset_cfg.joint_ids]
+             - robot.data.default_joint_pos[:, asset_cfg.joint_ids]).abs()
+    excess = (delta - tolerance_rad).clamp_min(0.0) / scale_rad
+    return (1.0 - torch.exp(-excess.square())).mean(dim=1) * eligible
 
 
 def base_height_tracking(
@@ -176,6 +346,30 @@ def base_height_tracking(
     curr_height = asset.data.root_pos_w[:, 2]
     height_error = torch.abs(target_height - curr_height)
     return torch.exp(-height_error / std)
+
+
+def normal_straight_mask(env, command_name, pose_command_name, max_lateral_speed,
+                         max_yaw_rate, position_x_range, max_position_y, position_z_range):
+    """筛选静止/直行与常规末端目标；低位操作、横移和转向不受站姿约束。"""
+    velocity = env.command_manager.get_command(command_name)
+    pose = env.command_manager.get_command(pose_command_name)
+    return ((velocity[:, 1].abs() <= max_lateral_speed)
+            & (velocity[:, 2].abs() <= max_yaw_rate)
+            & (pose[:, 0] >= position_x_range[0]) & (pose[:, 0] <= position_x_range[1])
+            & (pose[:, 1].abs() <= max_position_y)
+            & (pose[:, 2] >= position_z_range[0]) & (pose[:, 2] <= position_z_range[1]))
+
+
+def normal_stance_height_penalty(env, target_height, tolerance_m, scale_m,
+                                 command_name, pose_command_name, max_lateral_speed,
+                                 max_yaw_rate, position_x_range, max_position_y,
+                                 position_z_range, asset_cfg=SceneEntityCfg('robot')):
+    """相对目标站高的平滑代价；大偏差仍有梯度，死区避免抑制自然起伏。"""
+    height = env.scene[asset_cfg.name].data.root_pos_w[:, 2] - env.scene.env_origins[:, 2]
+    excess = ((height - target_height).abs() - tolerance_m).clamp_min(0.0) / scale_m
+    eligible = normal_straight_mask(env, command_name, pose_command_name, max_lateral_speed,
+                                    max_yaw_rate, position_x_range, max_position_y, position_z_range)
+    return (torch.sqrt(1.0 + excess.square()) - 1.0) * eligible
 
 
 # ---------------------------------------------------------------------------
@@ -345,6 +539,64 @@ def rear_wheel_x_alignment(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg,
     return straight * (excess / scale_m).square()
 
 
+def wheel_pair_x_alignment(env, asset_cfg, command_name, pose_command_name,
+                           tolerance_m, scale_m, max_penalty, max_lateral_speed,
+                           max_yaw_rate, position_x_range, max_position_y, position_z_range):
+    """常规静止/直行时，直接约束同轴左右轮沿底盘 X 的位置差。"""
+    robot = env.scene[asset_cfg.name]
+    right, left = asset_cfg.body_ids
+    centers = robot.data.body_link_pos_w
+    delta = quat_apply_inverse(robot.data.root_quat_w, centers[:, right] - centers[:, left])[:, 0]
+    excess = (delta.abs() - tolerance_m).clamp_min(0.0) / scale_m
+    squared = excess.square()
+    penalty = max_penalty * squared / (max_penalty + squared)
+    eligible = normal_straight_mask(env, command_name, pose_command_name, max_lateral_speed,
+                                    max_yaw_rate, position_x_range, max_position_y, position_z_range)
+    return penalty * eligible
+
+
+def rear_wheel_back_position(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg,
+                             command_name: str, pose_command_name: str,
+                             max_back_m: float, scale_m: float,
+                             max_lateral_speed: float, max_yaw_rate: float,
+                             position_x_range: tuple[float, float], max_position_y: float,
+                             position_z_range: tuple[float, float],
+                             max_penalty: float = float('inf')) -> torch.Tensor:
+    """常规目标下，限制左右后轮各自相对同侧后髋过度向后伸。"""
+    robot = env.scene[asset_cfg.name]
+    rr_hip, rl_hip, rr_foot, rl_foot = asset_cfg.body_ids
+    pos = robot.data.body_link_pos_w
+    offsets = torch.stack((pos[:, rr_foot] - pos[:, rr_hip],
+                           pos[:, rl_foot] - pos[:, rl_hip]), dim=1)
+    quat = robot.data.root_quat_w[:, None, :].expand(-1, 2, -1)
+    local = quat_apply_inverse(quat.reshape(-1, 4), offsets.reshape(-1, 3)).reshape(-1, 2, 3)
+    excess = (-local[:, :, 0] - max_back_m).clamp_min(0.0)
+    velocity = env.command_manager.get_command(command_name)
+    pose = env.command_manager.get_command(pose_command_name)
+    straight = (velocity[:, 1].abs() <= max_lateral_speed) & (velocity[:, 2].abs() <= max_yaw_rate)
+    normal = ((pose[:, 0] >= position_x_range[0]) & (pose[:, 0] <= position_x_range[1])
+              & (pose[:, 1].abs() <= max_position_y)
+              & (pose[:, 2] >= position_z_range[0]) & (pose[:, 2] <= position_z_range[1]))
+    return (excess / scale_m).square().mean(dim=1).clamp(max=max_penalty) * straight * normal
+
+
+def wheel_x_stance_penalty(env, asset_cfg, reference_x_m, tolerance_m, scale_m,
+                           command_name, pose_command_name, max_lateral_speed,
+                           max_yaw_rate, position_x_range, max_position_y, position_z_range):
+    """四轮相对同侧髋部的前后偏移，以默认关节姿态为中心双向约束。"""
+    robot = env.scene[asset_cfg.name]
+    ids = asset_cfg.body_ids
+    positions = robot.data.body_link_pos_w
+    offsets = positions[:, ids[4:8]] - positions[:, ids[:4]]
+    quat = robot.data.root_quat_w[:, None, :].expand(-1, 4, -1)
+    local = quat_apply_inverse(quat.reshape(-1, 4), offsets.reshape(-1, 3)).reshape(-1, 4, 3)
+    excess = ((local[:, :, 0] - reference_x_m).abs() - tolerance_m).clamp_min(0.0) / scale_m
+    penalty = (torch.sqrt(1.0 + excess.square()) - 1.0).mean(dim=1)
+    eligible = normal_straight_mask(env, command_name, pose_command_name, max_lateral_speed,
+                                    max_yaw_rate, position_x_range, max_position_y, position_z_range)
+    return penalty * eligible
+
+
 def excessive_hip_abduction(env: ManagerBasedRLEnv, deadband_rad: float = 0.35,
                             asset_cfg: SceneEntityCfg = SceneEntityCfg("robot")) -> torch.Tensor:
     """限制髋关节相对默认角的过大外展，保留自然摆动余量。"""
@@ -360,7 +612,8 @@ def wheel_axle_tilt(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg,
                     tolerance_deg: float, scale_rad: float,
                     max_lateral_speed: float, max_yaw_rate: float,
                     position_x_range: tuple[float, float], max_position_y: float,
-                    position_z_range: tuple[float, float]) -> torch.Tensor:
+                    position_z_range: tuple[float, float],
+                    max_penalty: float = float('inf')) -> torch.Tensor:
     """惩罚常规操作且直行或静止时轮轴偏离世界水平面的角度。"""
     robot = env.scene[asset_cfg.name]
     quats = robot.data.body_link_quat_w[:, asset_cfg.body_ids]
@@ -371,7 +624,7 @@ def wheel_axle_tilt(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg,
     axis_z = axis_w[:, 2].reshape(quats.shape[:-1]).abs().clamp(max=1.0)
     tilt = torch.asin(axis_z)
     tolerance = tolerance_deg * (torch.pi / 180.0)
-    penalty = ((tilt - tolerance).clamp_min(0.0) / scale_rad).square().mean(dim=1)
+    penalty = ((tilt - tolerance).clamp_min(0.0) / scale_rad).square().mean(dim=1).clamp(max=max_penalty)
     velocity = env.command_manager.get_command(command_name)
     pose = env.command_manager.get_command(pose_command_name)
     straight = (velocity[:, 1].abs() <= max_lateral_speed) & (velocity[:, 2].abs() <= max_yaw_rate)

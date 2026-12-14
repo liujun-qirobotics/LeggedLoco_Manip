@@ -23,14 +23,20 @@ args.output.parent.mkdir(parents=True, exist_ok=True)
 with args.output.open('w', newline='') as file:
     writer = csv.writer(file)
     writer.writerow(['speed_command', 'time_s', 'vx', 'vy', 'yaw_rate',
-                     'FR_deg', 'FL_deg', 'RR_deg', 'RL_deg'])
-    for speed in (0.3, 0.6):
+                     'FR_deg', 'FL_deg', 'RR_deg', 'RL_deg', 'yaw_deg',
+                     'FR_x', 'FL_x', 'RR_x', 'RL_x',
+                     'FR_hip', 'FL_hip', 'RR_hip', 'RL_hip',
+                     'FR_thigh', 'FL_thigh', 'RR_thigh', 'RL_thigh',
+                     'FR_calf', 'FL_calf', 'RR_calf', 'RL_calf'])
+    for speed in (0.0, 0.3, 0.6):
         model = mujoco.MjModel.from_xml_path(str(scene))
         model.opt.timestep = cfg['simulation_dt']
         data = mujoco.MjData(model)
         wbc = WBC(model, data, cfg, policy)
         wbc.initialize()
         wheels = [model.joint(f'{leg}_foot_joint').id for leg in ('FR', 'FL', 'RR', 'RL')]
+        feet = [model.body(f'{leg}_foot').id for leg in ('FR', 'FL', 'RR', 'RL')]
+        joint_indices = [wbc.position_q[leg * 3 + part] for part in range(3) for leg in range(4)]
         step = 0
         while data.time < cfg['startup_s'] + 15:
             wbc.torque()
@@ -46,5 +52,9 @@ with args.output.open('w', newline='') as file:
             tilt = np.degrees(np.arcsin(np.clip(data.xaxis[wheels, 2], -1, 1)))
             vel = data.xmat[wbc.base].reshape(3, 3).T @ data.qvel[wbc.base_v:wbc.base_v + 3]
             yaw_rate = data.qvel[wbc.base_v + 5]
-            writer.writerow([speed, elapsed, vel[0], vel[1], yaw_rate, *tilt])
+            rot = data.xmat[wbc.base].reshape(3, 3)
+            foot_x = ((data.xpos[feet] - data.xpos[wbc.base]) @ rot)[:, 0]
+            yaw = np.degrees(np.arctan2(rot[1, 0], rot[0, 0]))
+            writer.writerow([speed, elapsed, vel[0], vel[1], yaw_rate, *tilt, yaw, *foot_x,
+                             *data.qpos[joint_indices]])
         print(f'MuJoCo 速度 {speed} 完成', flush=True)

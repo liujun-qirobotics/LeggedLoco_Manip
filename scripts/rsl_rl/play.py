@@ -43,6 +43,8 @@ parser.add_argument(
     help="Use the pre-trained checkpoint from Nucleus.",
 )
 parser.add_argument("--real-time", action="store_true", default=False, help="Run in real-time, if possible.")
+parser.add_argument("--go2w_arm_limits", action="store_true", help="使用 Go2-W 扩展后的 Piper 各关节动作范围。")
+parser.add_argument("--arm_ramp_fraction", type=float, default=1.0, help="播放扩展过渡期 checkpoint 时的范围扩展比例。")
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
 # append AppLauncher cli args
@@ -161,7 +163,20 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         env = gym.wrappers.RecordVideo(env, **video_kwargs)
 
     # wrap around environment for rsl-rl
-    env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
+    if args_cli.go2w_arm_limits:
+        if not args_cli.task.startswith('GO2W-PIPER-WBC'):
+            raise ValueError('--go2w_arm_limits 仅支持 Go2-W Piper WBC 任务')
+        from LeggedManip_Lab.tasks.manager_based.leggedmanip_lab.config.go2w_piper.agents.arm_action_limits import (
+            Go2WActionLimitWrapper,
+        )
+        agent_cfg.clip_actions = 13.0
+        if not 0 <= args_cli.arm_ramp_fraction <= 1:
+            raise ValueError('--arm_ramp_fraction 应在 0～1 之间')
+        env = Go2WActionLimitWrapper(env, clip_actions=13.0, arm_ramp_iterations=10000,
+                                    arm_start_iteration=round(args_cli.arm_ramp_fraction * 10000),
+                                    steps_per_iteration=1, freeze_ramp=True)
+    else:
+        env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
 
     print(f"[INFO]: Loading model checkpoint from: {resume_path}")
     # load previously trained model

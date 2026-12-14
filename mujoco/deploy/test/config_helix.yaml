@@ -5,7 +5,7 @@ robot: go2w_piper
 robots:
   go2w_piper:
     deploy_config: ../deploy_mujoco/go2w_piper/config_wbc_wheel_level.yaml
-    policy: ../../../logs/rsl_rl/go2w_piper_wbc/2026-12-07_13-51-34_wheel_level_3deg/exported/policy.pt
+    policy: ../../../logs/rsl_rl/go2w_piper_wbc/2026-12-14_11-02-19_low_grasp_arm_limits/exported/policy.pt
     output: ../../../outputs/go2w_piper_helix
   go2_piper:
     deploy_config: ../deploy_mujoco/go2_piper/config_wbc.yaml

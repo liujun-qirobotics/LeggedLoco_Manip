@@ -8,7 +8,7 @@ from isaaclab.app import AppLauncher
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--policy', type=Path, required=True)
 parser.add_argument('--output', type=Path, required=True)
-parser.add_argument('--speed', type=float, choices=(0.3, 0.6), required=True)
+parser.add_argument('--speed', type=float, choices=(0.0, 0.3, 0.6), required=True)
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
 simulation_app = AppLauncher(args).app
@@ -23,7 +23,11 @@ from isaaclab_tasks.utils import parse_env_cfg
 policy = torch.jit.load(str(args.policy.resolve()), map_location=args.device).eval()
 args.output.parent.mkdir(parents=True, exist_ok=True)
 columns = ['speed_command', 'time_s', 'vx', 'vy', 'yaw_rate',
-           'FR_deg', 'FL_deg', 'RR_deg', 'RL_deg']
+           'FR_deg', 'FL_deg', 'RR_deg', 'RL_deg', 'yaw_deg',
+           'FR_x', 'FL_x', 'RR_x', 'RL_x',
+           'FR_hip', 'FL_hip', 'RR_hip', 'RL_hip',
+           'FR_thigh', 'FL_thigh', 'RR_thigh', 'RL_thigh',
+           'FR_calf', 'FL_calf', 'RR_calf', 'RL_calf']
 with args.output.open('w', newline='') as file:
     writer = csv.writer(file)
     writer.writerow(columns)
@@ -55,6 +59,9 @@ with args.output.open('w', newline='') as file:
             obs, _ = env.reset()
             robot = env.scene['robot']
             ids, _ = robot.find_bodies(['FR_foot', 'FL_foot', 'RR_foot', 'RL_foot'], preserve_order=True)
+            joints, _ = robot.find_joints(
+                [f'{leg}_{part}_joint' for part in ('hip', 'thigh', 'calf')
+                 for leg in ('FR', 'FL', 'RR', 'RL')], preserve_order=True)
             for step in range(750):
                 with torch.inference_mode():
                     action = policy(obs['policy'])
@@ -67,8 +74,13 @@ with args.output.open('w', newline='') as file:
                 tilt = torch.rad2deg(torch.asin(quat_apply(quat, axes)[:, 2].clamp(-1, 1)))
                 vel = robot.data.root_lin_vel_b[0]
                 yaw_rate = robot.data.root_ang_vel_b[0, 2]
+                base_q = robot.data.root_quat_w[0].expand(4, -1)
+                relative = robot.data.body_link_pos_w[0, ids] - robot.data.root_pos_w[0]
+                foot_x = quat_apply_inverse(base_q, relative)[:, 0]
+                yaw = torch.rad2deg(robot.data.heading_w[0])
                 writer.writerow([speed, (step + 1) * env.step_dt, float(vel[0]), float(vel[1]),
-                                 float(yaw_rate), *tilt.cpu().tolist()])
+                                 float(yaw_rate), *tilt.cpu().tolist(), float(yaw), *foot_x.cpu().tolist(),
+                                 *robot.data.joint_pos[0, joints].cpu().tolist()])
             print(f'Isaac 速度 {speed} 完成', flush=True)
         finally:
             env.close()

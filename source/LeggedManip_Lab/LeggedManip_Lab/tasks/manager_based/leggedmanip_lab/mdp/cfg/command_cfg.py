@@ -70,4 +70,14 @@ class UniformVelocityCommandCfg(UniformVelocityCommandBaseCfg):
 class Go2WStraightVelocityCommandCfg(UniformVelocityCommandCfg):
     class_type: type = Go2WStraightVelocityCommand
     # 非站立样本中改为纯前后直行的比例。
-    straight_probability: float = 0.5
+    straight_probability: float = 0.375
+    # 以下概率均相对于非站立样本；其余样本保留三轴混合采样。
+    lateral_probability: float = 0.25
+    # 纯横移样本中优先采样负 Y，缓解目前右移探索不足。
+    lateral_negative_probability: float = 0.65
+    yaw_probability: float = 0.125
+    # 纯前后直行速度绝对值分区（m/s）；各可用区间和前后方向均衡采样。
+    straight_speed_bins: tuple[tuple[float, float], ...] = ((0.05, 0.3), (0.3, 0.6), (0.6, 1.0))
+    # 纯横移速度绝对值（m/s）和纯转向角速度绝对值（rad/s）的采样区间。
+    lateral_speed_bins: tuple[tuple[float, float], ...] = ((0.05, 0.2), (0.2, 0.4), (0.4, 0.6))
+    yaw_speed_bins: tuple[tuple[float, float], ...] = ((0.05, 0.2), (0.2, 0.5), (0.5, 1.0))

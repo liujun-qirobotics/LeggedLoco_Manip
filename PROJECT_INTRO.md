@@ -272,3 +272,39 @@ LeggedManip_Lab
 - **Sim-to-Real 迁移**：通过域随机化和课程学习训练的鲁棒策略，可迁移到真实四足机器人
 - **机器人设计验证**：快速验证新的四足+机械臂组合的可行性，无需物理样机
 - **多任务学习**：在 Flat/WBC 两种模式下交叉训练，研究多任务泛化能力
+
+---
+
+## 10. 训练与部署系统框图
+
+下图展示从训练指令到策略部署的主要数据流。实线为运行数据流，虚线为训练过程中的反馈与参数更新。
+
+```mermaid
+flowchart LR
+    CMD["指令生成<br/>底盘速度与末端目标"] --> OBS
+    RAND["域随机化<br/>质量、摩擦、初始状态等"] --> SIM
+    CUR["课程模块<br/>按配置调整命令范围"] -.-> CMD
+
+    subgraph TRAIN["Isaac Lab 并行训练"]
+        OBS["策略观测<br/>传感状态、指令与历史"] --> ACTOR["Actor 策略网络"]
+        ACTOR --> ACT["动作映射与 PD 执行器"]
+        ACT --> SIM["PhysX 仿真<br/>机器人与地形"]
+        SIM --> OBS
+        SIM --> REW["奖励与终止判断"]
+        CMD --> REW
+        SIM --> CRITIC["Critic 价值网络"]
+        REW --> PPO["RSL-RL PPO<br/>轨迹采集与参数更新"]
+        CRITIC --> PPO
+        PPO -.-> ACTOR
+        PPO -.-> CRITIC
+        REW -.-> CUR
+    end
+
+    ACTOR --> EXPORT["导出策略<br/>TorchScript / ONNX"]
+    EXPORT --> DEPLOY["MuJoCo 部署"]
+    INPUT["键盘或外部指令"] --> DEPLOY
+    DEPLOY --> ROBOT["仿真机器人"]
+    ROBOT --> DEPLOY
+```
+
+执行器和动作维度随机器人任务不同而变化。例如 Go2-W + Piper 的轮关节采用速度控制，其余腿部和机械臂关节采用位置控制。

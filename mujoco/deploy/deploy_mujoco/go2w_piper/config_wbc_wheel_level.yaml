@@ -1,6 +1,7 @@
 # 新默认关节角对应的策略。请在部署时通过 --policy 指定本次训练导出的 policy.pt。
 # PROJECT_ROOT_DIR 指当前项目根目录。
-policy_path: "{PROJECT_ROOT_DIR}/logs/rsl_rl/go2w_piper_wbc/请指定新策略/exported/policy.pt"
+policy_path: /home/ub/software/LeggedManip_Lab/logs/rsl_rl/go2w_piper_wbc/2026-12-14_11-02-19_low_grasp_arm_limits/exported/policy.pt
+# policy_path: /home/ub/software/LeggedManip_Lab/logs/rsl_rl/go2w_piper_wbc/2026-12-10_18-40-07_multimode_lateral_yaw/exported/policy.pt
 # 基础平地场景；CURRENT_ROOT_DIR 指项目的 mujoco 目录。
 xml_path: "{CURRENT_ROOT_DIR}/robots/go2w_piper/scene.xml"
 # 默认仿真最长时间（秒）；键盘入口支持 --duration 覆盖。
@@ -19,6 +20,15 @@ spawn_position: [0.0, 0.0, 0.42]
 # 策略三帧历史、动作维度；关节顺序由代码按名称映射。
 num_hist: 3
 num_actions: 22
+# 新训练策略的原始动作限幅，与 Isaac Lab 的 clip_actions 保持一致。
+policy_action_clip: 8.0
+# 新续训策略可按关节扩展机械臂动作；旧策略保持 false，也可由启动参数启用。
+enable_expanded_arm_action_limits: false
+# 播放扩展过渡期 checkpoint 时使用的扩展比例；训练完成后为 1。
+expanded_arm_limit_fraction: 1.0
+# Piper 六关节原始动作下限和上限，顺序 joint1～joint6；腿和轮仍为 ±8。
+expanded_arm_action_lower: [-10.472, -8.0, -11.868, -8.0, -8.0, -8.3776]
+expanded_arm_action_upper: [8.672, 12.56, 8.0, 8.0, 8.0, 8.3776]
 # 关节默认位置：FR、FL、RR、RL 各 hip/thigh/calf，随后 Piper 1–6（弧度）。
 default_angles: [0.0, 0.8, -1.5, 0.0, 0.8, -1.5, 0.0, 0.8, -1.5, 0.0, 0.8, -1.5, 0, 0, 0, 0, 0, 0]
 # 腿及机械臂 PD 比例和阻尼，顺序同 default_angles。
@@ -40,9 +50,9 @@ manual_velocity_limits: [1.0, 0.6, 1.0]
 # 手动速度按键增量斜率；松开按键保持当前速度，R 清零。
 manual_accel: 0.5
 # 末端混合坐标范围：link0 局部 X/Y 与世界 Z（米）。
-ee_position_limits: [[0.4, 0.7], [-0.35, 0.35], [0.1, 0.8]]
+ee_position_limits: [[0.4, 0.7], [-0.35, 0.35], [0.0, 0.8]]
 # 键盘姿态偏移角范围：roll、pitch、yaw（度）；自动朝向会叠加位置相关偏移。
-manual_rpy_offsets_deg: [[-45, 60], [-45, 45], [-30, 30]]
+manual_rpy_offsets_deg: [[-90, 90], [-90, 90], [-30, 30]]
 # 默认末端混合位置 XYZ（米）。
 home_pose: [0.2, 0.0, 0.4]
 # 原键盘控制器用于计算默认末端朝向的固定安装高度（米）。

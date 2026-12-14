@@ -31,11 +31,17 @@ def main():
     p.add_argument('config', nargs='?', default=str(CONFIG), help='部署 YAML 路径')
     p.add_argument('--policy', help='覆盖 YAML 中的 TorchScript 策略路径')
     p.add_argument('--duration', type=float, help='最大仿真时间（秒）')
+    p.add_argument('--go2w-arm-limits', action='store_true', help='启用续训策略的 Piper 分关节动作范围')
+    p.add_argument('--arm-ramp-fraction', type=float, help='扩展过渡期 checkpoint 的范围比例，0～1')
     args = p.parse_args()
     config_path = Path(args.config)
     if not config_path.is_file() and config_path.parent == Path('.'):
         config_path = CONFIG.parent / config_path
     cfg, scene_path, policy_path = load_config(config_path, args.policy)
+    if args.go2w_arm_limits:
+        cfg['enable_expanded_arm_action_limits'] = True
+    if args.arm_ramp_fraction is not None:
+        cfg['expanded_arm_limit_fraction'] = args.arm_ramp_fraction
     if not scene_path.is_file() or not policy_path.is_file():
         raise FileNotFoundError(f'场景或策略不存在: {scene_path}, {policy_path}')
     from deploy_mujoco.keyboard_controller import ArmConfig, KeyboardController, LegConfig, RPYConfig  # noqa: E402

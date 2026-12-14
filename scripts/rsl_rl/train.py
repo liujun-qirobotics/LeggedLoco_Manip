@@ -36,6 +36,16 @@ parser.add_argument(
 )
 parser.add_argument("--seed", type=int, default=None, help="Seed used for the environment")
 parser.add_argument("--max_iterations", type=int, default=None, help="RL Policy training iterations.")
+parser.add_argument("--behavior_teacher", type=str, default=None, help="Go2-W 续训行为保持参考 TorchScript 策略路径。")
+parser.add_argument("--behavior_reference_checkpoint", type=str, default=None,
+                    help="中断后续训时指定原始参考 checkpoint，用于校验参考策略及恢复镜像衰减进度。")
+parser.add_argument("--behavior_weight", type=float, default=0.05, help="行为保持奖励的每秒权重，默认 0.05。")
+parser.add_argument("--mirror_weight", type=float, default=0.8, help="负侧移镜像动作参考的初始权重，0 表示关闭。")
+parser.add_argument("--mirror_decay_iterations", type=int, default=20000, help="镜像参考逐步衰减至 10%% 的迭代数。")
+parser.add_argument("--go2w_arm_limits", action="store_true", help="启用 Piper 按关节动作限幅扩展。")
+parser.add_argument("--arm_ramp_iterations", type=int, default=5000, help="机械臂动作限幅从旧范围扩展至新范围的迭代数。")
+parser.add_argument("--arm_learning_rate", type=float, default=1e-4, help="机械臂范围调整续训的 PPO 初始学习率。")
+parser.add_argument("--preserve_optimizer", action="store_true", help="继续中断的同一轮训练时保留优化器状态。")
 parser.add_argument(
     "--distributed", action="store_true", default=False, help="Run training with multiple GPUs or nodes."
 )
@@ -125,6 +135,16 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     """Train with RSL-RL agent."""
     # override configurations with non-hydra CLI arguments
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
+    if args_cli.go2w_arm_limits:
+        if args_cli.task != 'GO2W-PIPER-WBC':
+            raise ValueError('机械臂范围仅支持 GO2W-PIPER-WBC')
+        if agent_cfg.resume and not args_cli.behavior_teacher:
+            raise ValueError('机械臂范围续训需要原策略 --behavior_teacher 以保持原有行为和恢复扩展进度')
+        # 全局包装器先放宽到 13，具体各维度仍由 Go2WActionLimitWrapper 单独限制。
+        agent_cfg.clip_actions = 13.0
+        if args_cli.arm_learning_rate <= 0:
+            raise ValueError('--arm_learning_rate 必须大于零')
+        agent_cfg.algorithm.learning_rate = args_cli.arm_learning_rate
     env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
     agent_cfg.max_iterations = (
         args_cli.max_iterations if args_cli.max_iterations is not None else agent_cfg.max_iterations
@@ -204,7 +224,41 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     start_time = time.time()
 
     # wrap around environment for rsl-rl
-    env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
+    if args_cli.behavior_teacher:
+        if args_cli.task != "GO2W-PIPER-WBC" or not agent_cfg.resume:
+            raise ValueError("行为保持仅支持 GO2W-PIPER-WBC 断点续训，请同时指定 --resume。")
+        from LeggedManip_Lab.tasks.manager_based.leggedmanip_lab.config.go2w_piper.agents.behavior_reference import (
+            BehaviorReferenceWrapper,
+        )
+        teacher_path = os.path.abspath(os.path.expanduser(args_cli.behavior_teacher))
+        # 参考策略必须与续训 checkpoint 的 actor 一致，防止意外约束到其他版本。
+        teacher_state = torch.jit.load(teacher_path, map_location="cpu").state_dict()
+        reference_checkpoint = os.path.abspath(os.path.expanduser(args_cli.behavior_reference_checkpoint or resume_path))
+        reference_data = torch.load(reference_checkpoint, map_location="cpu", weights_only=False)
+        actor_state = reference_data["actor_state_dict"]
+        if not teacher_state or any(k not in actor_state or not torch.equal(v, actor_state[k])
+                                    for k, v in teacher_state.items()):
+            raise ValueError("行为保持参考策略与原始参考 checkpoint 的 actor 不一致。")
+        resume_data = torch.load(resume_path, map_location="cpu", weights_only=False)
+        mirror_start = int(resume_data.get("iter", 0)) - int(reference_data.get("iter", 0))
+        if mirror_start < 0:
+            raise ValueError("续训 checkpoint 的迭代数早于原始参考 checkpoint。")
+        print(f"[INFO]: Behavior reference: {teacher_path}, weight={args_cli.behavior_weight}")
+        env = BehaviorReferenceWrapper(env, clip_actions=agent_cfg.clip_actions, teacher_path=teacher_path,
+                                       weight=args_cli.behavior_weight, mirror_weight=args_cli.mirror_weight,
+                                       mirror_decay_iterations=args_cli.mirror_decay_iterations,
+                                       steps_per_iteration=agent_cfg.num_steps_per_env,
+                                       mirror_start_iteration=mirror_start, arm_enabled=args_cli.go2w_arm_limits,
+                                       arm_ramp_iterations=args_cli.arm_ramp_iterations)
+    elif args_cli.go2w_arm_limits:
+        # 从头训练直接使用完整分关节范围，不依赖旧 checkpoint 或参考策略。
+        from LeggedManip_Lab.tasks.manager_based.leggedmanip_lab.config.go2w_piper.agents.arm_action_limits import (
+            Go2WActionLimitWrapper,
+        )
+        print('[INFO]: Training from scratch with full Go2-W Piper per-joint action limits.')
+        env = Go2WActionLimitWrapper(env, clip_actions=agent_cfg.clip_actions, arm_ramp_iterations=0)
+    else:
+        env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
 
     # create runner from rsl-rl
     if agent_cfg.class_name == "OnPolicyRunner":
@@ -219,11 +273,42 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     if agent_cfg.resume or agent_cfg.algorithm.class_name == "Distillation":
         print(f"[INFO]: Loading model checkpoint from: {resume_path}")
         # load previously trained model
-        runner.load(resume_path)
+        if args_cli.go2w_arm_limits and not args_cli.preserve_optimizer:
+            # 奖励与动作可用范围变化时，加载 actor/critic 与迭代数，但重置 Adam 动量。
+            runner.load(resume_path, load_cfg={'actor': True, 'critic': True, 'optimizer': False,
+                                               'iteration': True, 'rnd': False})
+            print('[INFO]: Reset optimizer state for changed arm action limits.')
+        else:
+            runner.load(resume_path)
 
     # dump the configuration into log-directory
     dump_yaml(os.path.join(log_dir, "params", "env.yaml"), env_cfg)
     dump_yaml(os.path.join(log_dir, "params", "agent.yaml"), agent_cfg)
+    if args_cli.go2w_arm_limits and not args_cli.behavior_teacher:
+        dump_yaml(os.path.join(log_dir, "params", "arm_action_limits.yaml"), {
+            "说明": "从头训练直接使用完整的 Piper 分关节动作范围，不加载旧策略或优化器。",
+            "扩展比例": 1.0,
+            "PPO初始学习率": args_cli.arm_learning_rate,
+        })
+    if args_cli.behavior_teacher:
+        dump_yaml(os.path.join(log_dir, "params", "behavior_reference.yaml"), {
+            "checkpoint": os.path.abspath(resume_path),
+            "reference_checkpoint": reference_checkpoint,
+            "teacher_policy": teacher_path,
+            "weight_per_second": args_cli.behavior_weight,
+            "command_tolerance": 0.001,
+            "scope": "站立和纯前后速度指令，仅常规末端目标；低位目标不保持旧动作。",
+            "description": "参考旧策略均值，惩罚采样动作与参考输出的均方误差；不冻结模型。",
+            "mirror_weight_initial": args_cli.mirror_weight,
+            "mirror_decay_iterations": args_cli.mirror_decay_iterations,
+            "mirror_final_fraction": 0.1,
+            "mirror_start_iteration": mirror_start,
+            "mirror_scope": "常规居中末端目标的纯负侧移，仅参考腿和轮动作，不镜像机械臂关节。",
+            "arm_action_limits_enabled": args_cli.go2w_arm_limits,
+            "arm_ramp_iterations": args_cli.arm_ramp_iterations,
+            "arm_initial_learning_rate": args_cli.arm_learning_rate,
+            "optimizer_state_preserved": not (args_cli.go2w_arm_limits and not args_cli.preserve_optimizer),
+        })
 
     # run training
     runner.learn(num_learning_iterations=agent_cfg.max_iterations, init_at_random_ep_len=True)

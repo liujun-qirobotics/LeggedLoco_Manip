@@ -107,7 +107,20 @@ class WBC:
                 action = self.policy(torch.from_numpy(obs).unsqueeze(0)).cpu().numpy().reshape(-1)
             if action.shape != (22,) or not np.isfinite(action).all():
                 raise RuntimeError('策略输出必须是 22 个有限值')
-            self.action = action
+            action_clip = self.cfg.get('policy_action_clip')
+            self.action = np.clip(action, -action_clip, action_clip) if action_clip is not None else action
+            if self.cfg.get('enable_expanded_arm_action_limits', False):
+                lower = np.asarray(self.cfg['expanded_arm_action_lower'], dtype=np.float32)
+                upper = np.asarray(self.cfg['expanded_arm_action_upper'], dtype=np.float32)
+                if lower.shape != (6,) or upper.shape != (6,) or np.any(lower > upper):
+                    raise ValueError('机械臂动作上下限必须各包含六个有效值')
+                fraction = float(self.cfg.get('expanded_arm_limit_fraction', 1.0))
+                if not 0.0 <= fraction <= 1.0:
+                    raise ValueError('机械臂动作范围扩展比例必须在 0～1 之间')
+                lower = -8.0 + (lower + 8.0) * fraction
+                upper = 8.0 + (upper - 8.0) * fraction
+                # 必须从未截断的网络输出取机械臂分量；腿和轮仍保持原有 ±8 限幅。
+                self.action[12:18] = np.clip(action[12:18], lower, upper)
         policy_target = np.clip(self.default + self.action[:18] * self.cfg['position_action_scale'], -10.0, 10.0)
         if active:
             self.active_steps += 1
