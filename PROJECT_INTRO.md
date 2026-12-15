@@ -78,7 +78,7 @@ LeggedManip Lab 将 7 种不同的四足+机械臂组合平台统一到同一个
 
 观测分为 **Policy（策略）** 和 **Critic（价值函数）** 两组，策略网络拥有 3 步历史堆叠（`history_length = 3`），Critic 使用当前帧的完整信息。
 
-#### Policy 观测（带噪声 + 缩放）
+#### Policy 观测（带噪声 + 缩放）70*3
 
 | 观测项 | 维度 | 噪声范围 | 缩放 | 说明 |
 |--------|:---:|---------|:----:|------|
@@ -88,7 +88,7 @@ LeggedManip Lab 将 7 种不同的四足+机械臂组合平台统一到同一个
 | `joint_vel_rel` | N | [-1.5, 1.5] | 0.05 | 关节相对默认速度的角速度 |
 | `actions` | N | — | — | 上一帧的动作 |
 | `velocity_commands` | 3 | — | — | 基座速度指令 (lin_x, lin_y, ang_z) |
-| `pos_commands` | 6 | — | — | 末端执行器位姿指令 (pos_xyz + quat_wxyz) |
+| `pos_commands` | 7 | — | — | 末端执行器位姿指令 (pos_xyz + quat_wxyz) |
 > N = 12 + 6 = 18（12个腿关节 + 6个机械臂关节）
 
 #### Critic 观测（无噪声，无历史堆叠）

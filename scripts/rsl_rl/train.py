@@ -43,6 +43,9 @@ parser.add_argument("--behavior_weight", type=float, default=0.05, help="行为�
 parser.add_argument("--mirror_weight", type=float, default=0.8, help="负侧移镜像动作参考的初始权重，0 表示关闭。")
 parser.add_argument("--mirror_decay_iterations", type=int, default=20000, help="镜像参考逐步衰减至 10%% 的迭代数。")
 parser.add_argument("--go2w_arm_limits", action="store_true", help="启用 Piper 按关节动作限幅扩展。")
+parser.add_argument("--go2_arm_limits", action="store_true", help="Go2-Piper 启用机械臂分关节动作范围。")
+parser.add_argument("--go2_arm_start_iteration", type=int, default=0,
+                    help="重启同一轮 Go2 续训时，已完成的动作范围扩展迭代数。")
 parser.add_argument("--arm_ramp_iterations", type=int, default=5000, help="机械臂动作限幅从旧范围扩展至新范围的迭代数。")
 parser.add_argument("--arm_learning_rate", type=float, default=1e-4, help="机械臂范围调整续训的 PPO 初始学习率。")
 parser.add_argument("--preserve_optimizer", action="store_true", help="继续中断的同一轮训练时保留优化器状态。")
@@ -135,6 +138,17 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     """Train with RSL-RL agent."""
     # override configurations with non-hydra CLI arguments
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
+    if args_cli.go2_arm_limits:
+        if args_cli.task != 'GO2-PIPER-WBC':
+            raise ValueError('--go2_arm_limits 仅支持 GO2-PIPER-WBC')
+        if args_cli.go2w_arm_limits or args_cli.behavior_teacher:
+            raise ValueError('Go2 续训不能混用 Go2-W 专用动作限幅或行为参考')
+        if args_cli.arm_learning_rate <= 0 or args_cli.arm_ramp_iterations < 0 or args_cli.go2_arm_start_iteration < 0:
+            raise ValueError('学习率必须大于零，机械臂扩展迭代数必须非负')
+        from LeggedManip_Lab.tasks.manager_based.leggedmanip_lab.config.go2_piper.agents.arm_action_limits import configure_arm_limits
+        configure_arm_limits(env_cfg)
+        agent_cfg.clip_actions = None
+        agent_cfg.algorithm.learning_rate = args_cli.arm_learning_rate
     if args_cli.go2w_arm_limits:
         if args_cli.task != 'GO2W-PIPER-WBC':
             raise ValueError('机械臂范围仅支持 GO2W-PIPER-WBC')
@@ -224,7 +238,13 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     start_time = time.time()
 
     # wrap around environment for rsl-rl
-    if args_cli.behavior_teacher:
+    if args_cli.go2_arm_limits:
+        from LeggedManip_Lab.tasks.manager_based.leggedmanip_lab.config.go2_piper.agents.arm_action_limits import Go2ActionLimitWrapper
+        env = Go2ActionLimitWrapper(env, ramp_iterations=args_cli.arm_ramp_iterations if agent_cfg.resume else 0,
+                                    steps_per_iteration=agent_cfg.num_steps_per_env,
+                                    start_iteration=args_cli.go2_arm_start_iteration)
+        print('[INFO]: Go2 Piper per-joint action limits with gradual expansion enabled.')
+    elif args_cli.behavior_teacher:
         if args_cli.task != "GO2W-PIPER-WBC" or not agent_cfg.resume:
             raise ValueError("行为保持仅支持 GO2W-PIPER-WBC 断点续训，请同时指定 --resume。")
         from LeggedManip_Lab.tasks.manager_based.leggedmanip_lab.config.go2w_piper.agents.behavior_reference import (
@@ -273,7 +293,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     if agent_cfg.resume or agent_cfg.algorithm.class_name == "Distillation":
         print(f"[INFO]: Loading model checkpoint from: {resume_path}")
         # load previously trained model
-        if args_cli.go2w_arm_limits and not args_cli.preserve_optimizer:
+        if (args_cli.go2w_arm_limits or args_cli.go2_arm_limits) and not args_cli.preserve_optimizer:
             # 奖励与动作可用范围变化时，加载 actor/critic 与迭代数，但重置 Adam 动量。
             runner.load(resume_path, load_cfg={'actor': True, 'critic': True, 'optimizer': False,
                                                'iteration': True, 'rnd': False})
@@ -284,6 +304,15 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # dump the configuration into log-directory
     dump_yaml(os.path.join(log_dir, "params", "env.yaml"), env_cfg)
     dump_yaml(os.path.join(log_dir, "params", "agent.yaml"), agent_cfg)
+    if args_cli.go2_arm_limits:
+        dump_yaml(os.path.join(log_dir, "params", "go2_arm_limits.yaml"), {
+            "说明": "从头训练直接使用完整范围；续训从原有±10动作范围渐进扩展机械臂范围。",
+            "原始checkpoint": os.path.abspath(resume_path) if agent_cfg.resume else None,
+            "扩展迭代数": args_cli.arm_ramp_iterations if agent_cfg.resume else 0,
+            "已完成扩展迭代数": args_cli.go2_arm_start_iteration,
+            "PPO初始学习率": args_cli.arm_learning_rate,
+            "保留优化器": args_cli.preserve_optimizer,
+        })
     if args_cli.go2w_arm_limits and not args_cli.behavior_teacher:
         dump_yaml(os.path.join(log_dir, "params", "arm_action_limits.yaml"), {
             "说明": "从头训练直接使用完整的 Piper 分关节动作范围，不加载旧策略或优化器。",

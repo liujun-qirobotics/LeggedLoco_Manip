@@ -39,7 +39,7 @@ DEPLOY_MUJOCO_PATH = Path(__file__).resolve().parent.parent.parent
 if str(DEPLOY_MUJOCO_PATH) not in sys.path:
     sys.path.append(str(DEPLOY_MUJOCO_PATH))
 
-from deploy_mujoco.keyboard_controller import KeyboardController  # noqa: E402
+from deploy_mujoco.keyboard_controller import KeyboardController, ArmConfig, RPYConfig  # noqa: E402
 
 CURRENT_FILE_DIR = Path(__file__).parent
 CURRENT_ROOT_DIR = CURRENT_FILE_DIR.parent.parent.parent
@@ -140,6 +140,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=str,
         help="YAML config filename located in the same directory as this script.",
     )
+    parser.add_argument("--policy", type=str, default=None, help="覆盖 YAML 的 TorchScript 策略路径。")
+    parser.add_argument("--go2-arm-limits", action="store_true", help="启用 Go2 Piper 扩展后的分关节动作范围。")
+    parser.add_argument("--arm-ramp-fraction", type=float, default=None, help="过渡期模型的动作范围扩展比例，0～1。")
     return parser
 
 
@@ -155,7 +158,7 @@ def main() -> None:
 
     # ── resolve paths ────────────────────────────────────────────────────────
     root = str(CURRENT_ROOT_DIR)
-    policy_path = cfg["policy_path"].replace("{CURRENT_ROOT_DIR}", root)
+    policy_path = args.policy or cfg["policy_path"].replace("{CURRENT_ROOT_DIR}", root)
     xml_path    = cfg["xml_path"].replace("{CURRENT_ROOT_DIR}", root)
 
     # ── simulation parameters ────────────────────────────────────────────────
@@ -199,8 +202,26 @@ def main() -> None:
     model.opt.timestep = simulation_dt
     mujoco.mj_forward(model, data)
 
-    kb_controller = KeyboardController()
+    pos_limits = cfg.get("ee_position_limits", [[0.4, 0.8], [-0.35, 0.35], [0.05, 1.0]])
+    rpy_limits = cfg.get("manual_rpy_offsets_deg", [[-115, 115], [-45, 45], [0, 0]])
+    kb_controller = KeyboardController(
+        arm_cfg=ArmConfig(x_range=pos_limits[0], y_range=pos_limits[1], z_range=pos_limits[2]),
+        rpy_cfg=RPYConfig(roll_range=rpy_limits[0], pitch_range=rpy_limits[1], yaw_range=rpy_limits[2]),
+        auto_point_orientation=cfg.get("manual_auto_point_orientation", True),
+    )
     kb_controller.start_display(fps=10.0)
+
+    expanded = args.go2_arm_limits or cfg.get("enable_expanded_arm_action_limits", False)
+    fraction = args.arm_ramp_fraction if args.arm_ramp_fraction is not None else cfg.get("expanded_arm_limit_fraction", 1.0)
+    if not 0.0 <= fraction <= 1.0:
+        raise ValueError("动作范围扩展比例必须位于 0～1")
+    action_low = torch.full((1, num_actions), -10.0)
+    action_high = torch.full((1, num_actions), 10.0)
+    if expanded:
+        action_low[:, 12:18] += (torch.tensor(cfg["expanded_arm_action_lower"]) + 10.0) * fraction
+        action_high[:, 12:18] += (torch.tensor(cfg["expanded_arm_action_upper"]) - 10.0) * fraction
+    base_id = model.body("base_link").id
+    link0_id = model.body("Piper").id
 
     # ── simulation loop ───────────────────────────────────────────────────────
     #
@@ -247,6 +268,18 @@ def main() -> None:
 
                 # ── command ───────────────────────────────────────────────────
                 full_command = parse_keyboard_command(kb_controller.get_command())
+                if cfg.get("manual_orientation_world", False):
+                    # 世界水平的航向跟随机身；由当前 link0 反算策略要求的相对姿态。
+                    qw, qx, qy, qz = data.xquat[base_id]
+                    yaw = np.arctan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
+                    heading = np.array([np.cos(yaw / 2), 0.0, 0.0, np.sin(yaw / 2)])
+                    world_target = np.empty(4)
+                    mujoco.mju_mulQuat(world_target, heading, full_command[0, 6:10].numpy().astype(np.float64))
+                    link_inv = data.xquat[link0_id].copy()
+                    link_inv[1:] *= -1.0
+                    relative_target = np.empty(4)
+                    mujoco.mju_mulQuat(relative_target, link_inv, world_target)
+                    full_command[0, 6:10] = torch.tensor(relative_target, dtype=torch.float32)
                 vel_command  = full_command[:, :3]
                 pos_command  = full_command[:, 3:10]
 
@@ -279,7 +312,9 @@ def main() -> None:
 
                 # ── policy inference ──────────────────────────────────────────
                 if time.time() - last_policy_time > 3.0:
-                    action = policy(hist_obs).clamp(-20.0, 20.0)
+                    raw_action = policy(hist_obs)
+                    # 新策略须与训练一致；旧策略保留原部署行为。
+                    action = torch.maximum(torch.minimum(raw_action, action_high), action_low) if expanded else raw_action.clamp(-20.0, 20.0)
 
                 # remap leg actions back to MuJoCo joint order
                 leg_action  = action[:, :12][:, ISAAC_TO_MUJOCO]
